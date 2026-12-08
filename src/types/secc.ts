@@ -43,6 +43,7 @@ export interface SeccLogRow {
 }
 
 export interface TelemetryPoint {
+  pointIdx: number;
   timestampMs: number;
   timeLabel: string;
   fullTimeStr: string;
@@ -51,11 +52,13 @@ export interface TelemetryPoint {
   voltage: number | null;
   current: number | null;
   powerKw: number | null;
+  powerScaled: number | null;
   energyKwh: number | null;
   batteryTemp: number | null;
   cellMaxV: number | null;
   cellMinV: number | null;
   cpState: string | null;
+  cpStateLevel: number | null;
   v2gState: string | null;
   isCharging: boolean;
   hasAnomaly: boolean;
@@ -126,6 +129,7 @@ export interface FileSummaryReport {
   warningCount: number;
   healthStatus: HealthStatus;
   chartSeries: TelemetryPoint[];
+  sampleLines: string[];
 }
 
 export interface AnalysisDataset {

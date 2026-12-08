@@ -102,15 +102,32 @@ export function formatDuration(seconds: number): string {
 
 // Pre-compiled regexes for high-throughput line parsing
 const RE_ISO_TS =
-  /(\d{4})[-/.](\d{2})[-/.](\d{2})[T\s](\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?/;
-const RE_SHORT_TS = /(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?/;
-const RE_TIME_ONLY = /^\[?(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?\]?/;
+  /(\d{4})[-/.](\d{2})[-/.](\d{2})[T\s_](\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?/;
+const RE_COMPACT_TS = /\b(\d{4})(\d{2})(\d{2})[\s_-](\d{2})(\d{2})(\d{2})(?:[.,](\d{1,3}))?\b/;
+const RE_SHORT_TS = /(\d{2})[-/](\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?/;
+const RE_SYSLOG_TS =
+  /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?\b/i;
+const RE_TIME_ONLY = /(?:\[|\s|^)(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,3}))?(?:\]|\s|$)/;
+
+const MONTH_MAP: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
 
 const RE_LEVEL = /\b(FATAL|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b/i;
-const RE_BRACKET_MODULE =
-  /\[([A-Za-z0-9_/-]{2,20})\]/g;
+const RE_BRACKET_MODULE = /\[([A-Za-z0-9_/-]{2,20})\]/g;
 const RE_KNOWN_MODULE =
-  /\b(SECC|V2G|SLAC|SDP|TLS|VAS|EVCC|METER|OCPP|PLC|PWM|HAL|RCMU|RELAY|BATT|BATTERY|CP_CTRL|CP)\b/i;
+  /\b(SECC|V2G|SLAC|SDP|TLS|VAS|EVCC|METER|OCPP|PLC|PWM|HAL|RCMU|RELAY|BATT|BATTERY|CP_CTRL|CP|BMS)\b/i;
 
 const RE_FW_VERSION = /(?:EVSIS\s*SECC|SECC|FW|ver(?:sion)?)\s*[:=]?\s*(v?\d+\.\d+\.\d+(?:[-_.\w]*)?)/i;
 
@@ -127,29 +144,46 @@ const RE_EVCC_ID = /(?:EVCCID|evcc_id|evccId|MAC)\s*[:=]\s*([0-9A-Fa-f:-]{12,20}
 const RE_ERROR_CODE =
   /(?:err(?:or)?[_\s-]?code|fault[_\s-]?code|alarm[_\s-]?code)\s*[:=]\s*([A-Za-z0-9_-]+)|\b(ERR_[A-Z0-9_]+|E[0-9]{3,4}|SLAC_TIMEOUT|SDP_FAIL|TLS_HANDSHAKE_FAIL|V2G_TIMEOUT|VAS_TIMEOUT|OVP|UVP|OCP|RCMU_TRIP|GROUND_FAULT|EMERGENCY_STOP)\b/;
 
-// Numeric telemetry extraction patterns (handles key=val, key: val, JSON "key": val, and unit suffixes)
+// Expanded numeric telemetry patterns covering EVSIS SECC v0.0.12, ISO 15118-2 XML/EXI, VAS BatteryData, bracket units, and Korean labels
 const RE_SOC =
-  /(?:"?(?:ev_?soc|evresssoc|battery_?soc|state_?of_?charge|soc)"?\s*[:=]\s*)(\d{1,3}(?:\.\d+)?)\s*%?/i;
+  /(?:"?(?:ev_?soc|evresssoc|evress_?soc|display_?soc|real_?soc|bms_?soc|bat(?:t(?:ery)?)?_?soc|state_?of_?charge|soc|충전율)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>|\s)\s*)(-?\d{1,3}(?:\.\d+)?)\s*%?/i;
+const RE_SOC_PARENS = /\b(?:EVRESSSOC|SOC)\s*[\[(]\s*(\d{1,3}(?:\.\d+)?)\s*%?\s*[\])]/i;
+
 const RE_SOH =
-  /(?:"?(?:battery_?soh|state_?of_?health|soh)"?\s*[:=]\s*)(\d{1,3}(?:\.\d+)?)\s*%?/i;
+  /(?:"?(?:bat(?:t(?:ery)?)?_?soh|bms_?soh|state_?of_?health|soh)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,3}(?:\.\d+)?)\s*%?/i;
+
 const RE_VOLTAGE =
-  /(?:"?(?:ac_?voltage|v_?rms|u_?l1|line_?voltage|evse_?voltage|voltage|volt)"?\s*[:=]\s*)(\d{1,4}(?:\.\d+)?)\s*(?:mV|V)?/i;
-const RE_VOLTAGE_UNIT = /\b(\d{2,3}(?:\.\d{1,2})?)\s*V(?:rms|ac)?\b/;
+  /(?:"?(?:ac_?volt(?:age)?|evse_?(?:present_?)?volt(?:age)?|present_?volt(?:age)?|line_?volt(?:age)?|meter_?volt(?:age)?|rms_?volt(?:age)?|pack_?volt(?:age)?|bat(?:t(?:ery)?)?_?volt(?:age)?|dc_?volt(?:age)?|v_?rms|v_?l1|u_?l1|u1|l1_?v|v_?pack|v_?batt|volt(?:age)?|volt_?[a-z0-9]*|전압)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,5}(?:\.\d+)?)\s*(?:mV|V)?/i;
+const RE_VOLTAGE_SHORT = /\bV\s*[:=]\s*(\d{2,4}(?:\.\d+)?)\s*(?:mV|V)?\b/;
+const RE_VOLTAGE_UNIT = /\b(\d{2,3}(?:\.\d{1,2})?)\s*V(?:rms|ac|dc)?\b/;
+
 const RE_CURRENT =
-  /(?:"?(?:ac_?current|i_?rms|i_?l1|line_?current|evse_?current|charging_?current|current|curr)"?\s*[:=]\s*)(-?\d{1,3}(?:\.\d+)?)\s*(?:mA|A)?/i;
-const RE_CURRENT_UNIT = /\b(\d{1,2}(?:\.\d{1,2})?)\s*A(?:rms|ac)?\b/;
+  /(?:"?(?:ac_?curr(?:ent)?|evse_?(?:present_?)?curr(?:ent)?|present_?curr(?:ent)?|charging_?curr(?:ent)?|chg_?curr(?:ent)?|line_?curr(?:ent)?|meter_?curr(?:ent)?|rms_?curr(?:ent)?|pack_?curr(?:ent)?|bat(?:t(?:ery)?)?_?curr(?:ent)?|dc_?curr(?:ent)?|i_?rms|i_?l1|i1|l1_?i|i_?pack|i_?batt|curr(?:ent)?|curr_?[a-z0-9]*|전류)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(-?\d{1,4}(?:\.\d+)?)\s*(?:mA|A)?/i;
+const RE_CURRENT_SHORT = /\bI\s*[:=]\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:mA|A)?\b/;
+const RE_CURRENT_UNIT = /\b(\d{1,3}(?:\.\d{1,2})?)\s*A(?:rms|ac|dc)?\b/;
+
 const RE_POWER =
-  /(?:"?(?:active_?power|charging_?power|power_?kw|power|p_?kw)"?\s*[:=]\s*)(\d{1,5}(?:\.\d+)?)\s*(kW|W)?/i;
+  /(?:"?(?:active_?power|charging_?power|chg_?power|evse_?power|power_?kw|power_?w|p_?kw|power|watt|전력)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,6}(?:\.\d+)?)\s*(kW|W)?/i;
+const RE_POWER_UNIT = /\b(\d{1,2}(?:\.\d{1,3})?)\s*kW\b/i;
+
 const RE_ENERGY =
-  /(?:"?(?:meter_?kwh|delivered_?energy|energy_?kwh|meter_?reading|energy|kwh|wh)"?\s*[:=]\s*)(\d{1,7}(?:\.\d+)?)\s*(kWh|Wh)?/i;
+  /(?:"?(?:meter_?kwh|meter_?wh|delivered_?energy|energy_?kwh|energy_?wh|total_?energy|acc_?energy|meter_?reading|energy|kwh|wh|전력량|충전량)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,8}(?:\.\d+)?)\s*(kWh|Wh)?/i;
+const RE_ENERGY_UNIT = /\b(\d{1,5}(?:\.\d{1,3})?)\s*kWh\b/i;
+
 const RE_BATT_TEMP =
-  /(?:"?(?:batt(?:ery)?_?temp(?:_?max)?|cell_?temp(?:_?max)?|mod(?:ule)?_?temp|pack_?temp|temp_?max|temperature)"?\s*[:=]\s*)(-?\d{1,3}(?:\.\d+)?)\s*(?:°?C)?/i;
+  /(?:"?(?:bat(?:t(?:ery)?)?_?temp(?:_?(?:max|min|avg))?|cell_?temp(?:_?(?:max|min))?|mod(?:ule)?_?temp|pack_?temp|bms_?temp|max_?(?:cell_?)?temp|min_?(?:cell_?)?temp|temp_?(?:max|min)|temperature|temp|온도)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(-?\d{1,3}(?:\.\d+)?)\s*(?:°?C)?/i;
+
 const RE_CELL_MAX_V =
-  /(?:"?(?:cell_?(?:v_?max|max_?v)|max_?cell_?v(?:olt)?)"?\s*[:=]\s*)(\d(?:\.\d{1,4})?)/i;
+  /(?:"?(?:cell_?(?:v_?max|max_?v|volt(?:age)?_?max)|max_?cell_?v(?:olt(?:age)?)?)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d(?:\.\d{1,4})?)/i;
 const RE_CELL_MIN_V =
-  /(?:"?(?:cell_?(?:v_?min|min_?v)|min_?cell_?v(?:olt)?)"?\s*[:=]\s*)(\d(?:\.\d{1,4})?)/i;
-const RE_PWM = /(?:"?(?:pwm(?:_?duty)?|duty(?:_?cycle)?)"?\s*[:=]\s*)(\d{1,3}(?:\.\d+)?)\s*%?/i;
-const RE_VAS_HINT = /\b(VAS|BatteryData|DynamicBatteryData|StaticBatteryData|EVRESSSOC|ServiceID\s*[:=]\s*5)\b/i;
+  /(?:"?(?:cell_?(?:v_?min|min_?v|volt(?:age)?_?min)|min_?cell_?v(?:olt(?:age)?)?)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d(?:\.\d{1,4})?)/i;
+
+const RE_PWM =
+  /(?:"?(?:pwm(?:_?duty)?|duty(?:_?cycle)?)"?(?:\s*[\[(][^\]\)]*[\])])?\s*[:=]\s*)(\d{1,3}(?:\.\d+)?)\s*%?/i;
+const RE_VAS_HINT =
+  /\b(VAS|BatteryData|DynamicBatteryData|StaticBatteryData|EVRESSSOC|ServiceID\s*[:=]\s*5|BMS)\b/i;
+
+const RE_PHYS_VAL = /Value\s*[:=]\s*(-?\d+(?:\.\d+)?)[,\s]+Multiplier\s*[:=]\s*(-?\d+)/i;
 
 function normalizeLevel(raw: string | undefined, fileKind: FileKind, line: string): LogLevel {
   if (raw) {
@@ -163,7 +197,10 @@ function normalizeLevel(raw: string | undefined, fileKind: FileKind, line: strin
   if (fileKind === 'error') {
     if (/\b(FATAL|CRITICAL|PANIC|SEGFAULT|EMERGENCY)\b/i.test(line)) return 'FATAL';
     if (/\b(WARN|RETRY|DEGRADED)\b/i.test(line)) return 'WARN';
-    if (/\b(INFO|OK|ChargingStatus|VAS)\b/i.test(line) && !/\b(FAIL|ERR|TIMEOUT|FAULT|DROP|ABORT)\b/i.test(line)) {
+    if (
+      /\b(INFO|OK|ChargingStatus|VAS)\b/i.test(line) &&
+      !/\b(FAIL|ERR|TIMEOUT|FAULT|DROP|ABORT)\b/i.test(line)
+    ) {
       return 'INFO';
     }
     return 'ERROR';
@@ -190,6 +227,21 @@ function extractTimestamp(
     if (Number.isFinite(ts)) return { tsMs: ts, matched: true };
   }
 
+  const compact = RE_COMPACT_TS.exec(line);
+  if (compact) {
+    const year = Number(compact[1]);
+    if (year >= 2018 && year <= 2035) {
+      const month = Number(compact[2]) - 1;
+      const day = Number(compact[3]);
+      const hour = Number(compact[4]);
+      const min = Number(compact[5]);
+      const sec = Number(compact[6]);
+      const msStr = compact[7] ? compact[7].slice(0, 3).padEnd(3, '0') : '0';
+      const ts = new Date(year, month, day, hour, min, sec, Number(msStr)).getTime();
+      if (Number.isFinite(ts)) return { tsMs: ts, matched: true };
+    }
+  }
+
   const shortM = RE_SHORT_TS.exec(line);
   if (shortM) {
     const baseYear = new Date(fallbackDateMs).getFullYear();
@@ -203,12 +255,32 @@ function extractTimestamp(
     if (Number.isFinite(ts)) return { tsMs: ts, matched: true };
   }
 
-  const timeOnly = RE_TIME_ONLY.exec(line);
+  const syslog = RE_SYSLOG_TS.exec(line);
+  if (syslog) {
+    const baseYear = new Date(fallbackDateMs).getFullYear();
+    const month = MONTH_MAP[syslog[1].toLowerCase()] ?? 0;
+    const day = Number(syslog[2]);
+    const hour = Number(syslog[3]);
+    const min = Number(syslog[4]);
+    const sec = Number(syslog[5]);
+    const msStr = syslog[6] ? syslog[6].slice(0, 3).padEnd(3, '0') : '0';
+    const ts = new Date(baseYear, month, day, hour, min, sec, Number(msStr)).getTime();
+    if (Number.isFinite(ts)) return { tsMs: ts, matched: true };
+  }
+
+  // Search time-only within the prefix (first 48 chars) to avoid matching MAC addresses
+  const head = line.slice(0, 48);
+  const timeOnly = RE_TIME_ONLY.exec(head);
   if (timeOnly) {
-    const d = new Date(lastTimestampMs || fallbackDateMs);
-    const msStr = timeOnly[4] ? timeOnly[4].slice(0, 3).padEnd(3, '0') : '0';
-    d.setHours(Number(timeOnly[1]), Number(timeOnly[2]), Number(timeOnly[3]), Number(msStr));
-    return { tsMs: d.getTime(), matched: true };
+    const hour = Number(timeOnly[1]);
+    const min = Number(timeOnly[2]);
+    const sec = Number(timeOnly[3]);
+    if (hour <= 23 && min <= 59 && sec <= 59) {
+      const d = new Date(lastTimestampMs || fallbackDateMs);
+      const msStr = timeOnly[4] ? timeOnly[4].slice(0, 3).padEnd(3, '0') : '0';
+      d.setHours(hour, min, sec, Number(msStr));
+      return { tsMs: d.getTime(), matched: true };
+    }
   }
 
   return { tsMs: lastTimestampMs > 0 ? lastTimestampMs : fallbackDateMs, matched: false };
@@ -268,8 +340,8 @@ export function parseSeccLine(
   const errMatch = RE_ERROR_CODE.exec(trimmed);
   const errorCode = errMatch ? errMatch[1] || errMatch[2] : null;
 
-  // Telemetry extraction
-  const socMatch = RE_SOC.exec(trimmed);
+  // Telemetry extraction (supports key=val, JSON, XML tags, bracketed units, ISO 15118 PhysicalValue)
+  const socMatch = RE_SOC.exec(trimmed) || RE_SOC_PARENS.exec(trimmed);
   let soc = socMatch ? Number(socMatch[1]) : null;
   if (soc !== null && (soc < 0 || soc > 100)) soc = null;
 
@@ -278,48 +350,60 @@ export function parseSeccLine(
   if (soh !== null && (soh < 0 || soh > 100)) soh = null;
 
   let voltage: number | null = null;
-  const voltMatch = RE_VOLTAGE.exec(trimmed);
+  const voltMatch = RE_VOLTAGE.exec(trimmed) || RE_VOLTAGE_SHORT.exec(trimmed);
   if (voltMatch) {
     let v = Number(voltMatch[1]);
     if (/mV/i.test(voltMatch[0]) && v > 1000) v = v / 1000;
-    if (v >= 0 && v <= 1000) voltage = Number(v.toFixed(2));
-  } else if (/(?:METER|CHARG|AC|V2G|SECC)/i.test(trimmed)) {
+    if (v >= 0 && v <= 1200) voltage = Number(v.toFixed(2));
+  } else if (/Volt/i.test(trimmed) && RE_PHYS_VAL.test(trimmed)) {
+    const pv = RE_PHYS_VAL.exec(trimmed);
+    if (pv) {
+      const scaled = Number(pv[1]) * Math.pow(10, Number(pv[2]));
+      if (scaled >= 0 && scaled <= 1200) voltage = Number(scaled.toFixed(2));
+    }
+  } else {
     const vu = RE_VOLTAGE_UNIT.exec(trimmed);
     if (vu) {
       const v = Number(vu[1]);
-      if (v >= 80 && v <= 480) voltage = Number(v.toFixed(2));
+      if (v >= 50 && v <= 1000) voltage = Number(v.toFixed(2));
     }
   }
 
   let current: number | null = null;
-  const currMatch = RE_CURRENT.exec(trimmed);
+  const currMatch = RE_CURRENT.exec(trimmed) || RE_CURRENT_SHORT.exec(trimmed);
   if (currMatch) {
     let c = Number(currMatch[1]);
     if (/mA/i.test(currMatch[0]) && Math.abs(c) > 200) c = c / 1000;
-    if (c >= -100 && c <= 200) current = Number(c.toFixed(2));
-  } else if (/(?:METER|CHARG|AC|V2G|SECC)/i.test(trimmed)) {
+    if (c >= -500 && c <= 500) current = Number(c.toFixed(2));
+  } else if (/Curr/i.test(trimmed) && RE_PHYS_VAL.test(trimmed)) {
+    const pv = RE_PHYS_VAL.exec(trimmed);
+    if (pv) {
+      const scaled = Number(pv[1]) * Math.pow(10, Number(pv[2]));
+      if (scaled >= -500 && scaled <= 500) current = Number(scaled.toFixed(2));
+    }
+  } else {
     const cu = RE_CURRENT_UNIT.exec(trimmed);
     if (cu) {
       const c = Number(cu[1]);
-      if (c >= 0 && c <= 80) current = Number(c.toFixed(2));
+      if (c >= 0 && c <= 200) current = Number(c.toFixed(2));
     }
   }
 
   let powerKw: number | null = null;
-  const pwrMatch = RE_POWER.exec(trimmed);
+  const pwrMatch = RE_POWER.exec(trimmed) || RE_POWER_UNIT.exec(trimmed);
   if (pwrMatch) {
     let p = Number(pwrMatch[1]);
     const unit = (pwrMatch[2] || '').toLowerCase();
-    if (unit === 'w' || (!unit && p > 50)) {
+    if (unit === 'w' || (!unit && !/kw/i.test(pwrMatch[0]) && p > 50)) {
       p = p / 1000;
     }
-    if (p >= 0 && p <= 100) powerKw = Number(p.toFixed(3));
+    if (p >= 0 && p <= 350) powerKw = Number(p.toFixed(3));
   } else if (voltage !== null && current !== null) {
     powerKw = Number(((voltage * Math.max(0, current)) / 1000).toFixed(3));
   }
 
   let energyKwh: number | null = null;
-  const enMatch = RE_ENERGY.exec(trimmed);
+  const enMatch = RE_ENERGY.exec(trimmed) || RE_ENERGY_UNIT.exec(trimmed);
   if (enMatch) {
     let e = Number(enMatch[1]);
     const unit = (enMatch[2] || '').toLowerCase();
@@ -965,7 +1049,7 @@ export function summarizeAndDiagnoseFile(
       );
     }
 
-    // Build chart point when row carries telemetry, state change, or anomaly
+    // Build chart point when row carries telemetry, state change, anomaly, or periodic sample
     const hasTelemetry =
       r.soc !== null ||
       r.voltage !== null ||
@@ -974,8 +1058,14 @@ export function summarizeAndDiagnoseFile(
       r.batteryTemp !== null;
     const isAnomalyRow = anomalyTimestamps.has(r.timestampMs);
 
+    const cpCode = r.cpState ?? lastCpState;
+    const cpLevelMap: Record<string, number> = { F: -1, E: 0, A: 1, B: 2, C: 3, D: 4 };
+    const cpStateLevel = cpCode && cpCode in cpLevelMap ? cpLevelMap[cpCode] : null;
+    const finalPower = effectivePowerKw ?? lastPowerKw;
+
     if (hasTelemetry || isAnomalyRow || r.cpState !== null || r.v2gState !== null) {
       rawPoints.push({
+        pointIdx: rawPoints.length,
         timestampMs: r.timestampMs,
         timeLabel: formatTimeShort(r.timestampMs),
         fullTimeStr: r.timestampStr,
@@ -983,15 +1073,47 @@ export function summarizeAndDiagnoseFile(
         soh: r.soh ?? lastSoh,
         voltage: r.voltage ?? lastVoltage,
         current: r.current ?? lastCurrent,
-        powerKw: effectivePowerKw ?? lastPowerKw,
+        powerKw: finalPower,
+        powerScaled: finalPower !== null ? Number((finalPower * 10).toFixed(2)) : null,
         energyKwh: r.energyKwh ?? lastEnergyKwh ?? Number(integratedEnergyKwh.toFixed(3)),
         batteryTemp: r.batteryTemp ?? lastTemp,
         cellMaxV: r.cellMaxV ?? lastCellMaxV,
         cellMinV: r.cellMinV ?? lastCellMinV,
-        cpState: r.cpState ?? lastCpState,
+        cpState: cpCode,
+        cpStateLevel,
         v2gState: r.v2gState ?? lastV2gState,
         isCharging: isCurrentlyCharging,
         hasAnomaly: isAnomalyRow,
+        anomalyLabel: anomalyTimestamps.get(r.timestampMs),
+      });
+    }
+  }
+
+  // Fallback: if a log had zero matched telemetry/CP/V2G points, still emit sampled timeline points
+  if (rawPoints.length === 0 && rows.length > 0) {
+    const step = Math.max(1, Math.floor(rows.length / 200));
+    for (let i = 0; i < rows.length; i += step) {
+      const r = rows[i];
+      rawPoints.push({
+        pointIdx: rawPoints.length,
+        timestampMs: r.timestampMs,
+        timeLabel: formatTimeShort(r.timestampMs),
+        fullTimeStr: r.timestampStr,
+        soc: null,
+        soh: null,
+        voltage: null,
+        current: null,
+        powerKw: null,
+        powerScaled: null,
+        energyKwh: null,
+        batteryTemp: null,
+        cellMaxV: null,
+        cellMinV: null,
+        cpState: null,
+        cpStateLevel: null,
+        v2gState: null,
+        isCharging: false,
+        hasAnomaly: anomalyTimestamps.has(r.timestampMs),
         anomalyLabel: anomalyTimestamps.get(r.timestampMs),
       });
     }
@@ -1045,8 +1167,13 @@ export function summarizeAndDiagnoseFile(
   const healthStatus: HealthStatus =
     criticalCount > 0 ? 'critical' : warningCount > 0 ? 'warning' : 'normal';
 
-  // Downsample chart series via LTTB for fast rendering on large files
-  const chartSeries = downsampleTelemetry(rawPoints, 700);
+  // Downsample chart series via LTTB and assign guaranteed sequential pointIdx
+  const chartSeries = downsampleTelemetry(rawPoints, 700).map((pt, idx) => ({
+    ...pt,
+    pointIdx: idx,
+  }));
+
+  const sampleLines = rows.slice(0, 5).map((r) => r.message.slice(0, 220));
 
   const summary: FileSummaryReport = {
     fileId: fileMeta.fileId,
@@ -1094,6 +1221,7 @@ export function summarizeAndDiagnoseFile(
     warningCount,
     healthStatus,
     chartSeries,
+    sampleLines,
   };
 
   return { summary, anomalies };

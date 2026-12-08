@@ -8,7 +8,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  AreaChart,
   Area,
 } from 'recharts';
 import { ArrowUpRight, FileSpreadsheet, FileText } from 'lucide-react';
@@ -197,8 +196,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             </button>
           </div>
 
-          <div className="h-64 w-full flex-1">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="w-full flex-1">
+            <ResponsiveContainer width="100%" height={260} minWidth={0}>
               <ComposedChart
                 data={comparisonData}
                 margin={{ top: 8, right: 12, left: -8, bottom: 4 }}
@@ -280,16 +279,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             )}
           </div>
 
-          <div className="h-64 w-full flex-1">
+          <div className="w-full flex-1">
             {previewFile && previewFile.chartSeries.length > 1 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
+              <ResponsiveContainer width="100%" height={260} minWidth={0}>
+                <ComposedChart
+                  key={`preview-${previewFile.fileId}`}
                   data={previewFile.chartSeries}
                   margin={{ top: 8, right: 12, left: -8, bottom: 4 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                   <XAxis
-                    dataKey="timeLabel"
+                    dataKey="pointIdx"
+                    tickFormatter={(v) => previewFile.chartSeries[Number(v)]?.timeLabel ?? ''}
                     tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
                     minTickGap={40}
                   />
@@ -301,10 +302,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <YAxis
                     yAxisId="curr"
                     orientation="right"
-                    domain={[0, 40]}
+                    domain={['auto', 'auto']}
                     tick={{ fontSize: 10, fill: '#059669', fontFamily: 'JetBrains Mono' }}
                   />
                   <Tooltip
+                    labelFormatter={(v) => previewFile.chartSeries[Number(v)]?.fullTimeStr ?? ''}
                     contentStyle={{
                       fontSize: '12px',
                       fontFamily: 'JetBrains Mono, Noto Sans KR',
@@ -336,10 +338,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     connectNulls
                     isAnimationActive={false}
                   />
-                </AreaChart>
+                </ComposedChart>
               </ResponsiveContainer>
             ) : (
-              <div className="h-full flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+              <div className="h-[260px] flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
                 표시할 시계열 데이터가 없습니다.
               </div>
             )}

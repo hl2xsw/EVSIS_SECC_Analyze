@@ -16,6 +16,8 @@ import { FileSummaryReports } from './components/FileSummaryReports';
 import { ProcessingOverlay } from './components/ProcessingOverlay';
 import { generateSampleSeccFolder } from './utils/sampleLogs';
 import { exportAnalysisToExcel, exportAnalysisToPdf } from './utils/reportExporter';
+import { processLogFilesBatch } from './utils/logBatchProcessor';
+import LogParserWorker from './workers/logParser.worker?worker';
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: 'overview', label: '개요' },
@@ -33,6 +35,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const headerFolderInputRef = useRef<HTMLInputElement>(null);
 
   const terminateWorker = useCallback(() => {
@@ -40,21 +43,49 @@ export default function App() {
       workerRef.current.terminate();
       workerRef.current = null;
     }
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
     return () => terminateWorker();
   }, [terminateWorker]);
 
+  const runMainThreadFallback = useCallback(
+    async (folderName: string, items: UploadedFileEntry[]) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        const parsed = await processLogFilesBatch(
+          folderName,
+          items,
+          (p) => setProgress(p),
+          { yieldToMainThread: true, signal: controller.signal },
+        );
+        setDataset(parsed);
+        setSelectedFileId(null);
+        setActiveView('overview');
+        setProgress(null);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setErrorMessage(
+            err instanceof Error ? err.message : '로그 분석 중 오류가 발생했습니다.',
+          );
+        }
+        setProgress(null);
+      } finally {
+        abortRef.current = null;
+      }
+    },
+    [],
+  );
+
   const runAsyncLogAnalysis = useCallback(
     (folderName: string, items: UploadedFileEntry[]) => {
       terminateWorker();
       setErrorMessage(null);
-
-      const worker = new Worker(new URL('./workers/logParser.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      workerRef.current = worker;
 
       setProgress({
         phase: 'reading',
@@ -67,42 +98,49 @@ export default function App() {
         elapsedMs: 0,
       });
 
-      worker.onmessage = (
-        event: MessageEvent<
-          | { type: 'PROGRESS'; progress: WorkerProgress }
-          | { type: 'COMPLETE'; dataset: AnalysisDataset }
-          | { type: 'ERROR'; message: string }
-        >,
-      ) => {
-        const msg = event.data;
-        if (msg.type === 'PROGRESS') {
-          setProgress(msg.progress);
-        } else if (msg.type === 'COMPLETE') {
-          setDataset(msg.dataset);
-          setSelectedFileId(null);
-          setActiveView('overview');
-          setProgress(null);
-          terminateWorker();
-        } else if (msg.type === 'ERROR') {
-          setErrorMessage(msg.message);
-          setProgress(null);
-          terminateWorker();
-        }
-      };
+      try {
+        const worker = new LogParserWorker();
+        workerRef.current = worker;
 
-      worker.onerror = (err) => {
-        setErrorMessage(err.message || '비동기 로그 워커 실행 중 오류가 발생했습니다.');
-        setProgress(null);
-        terminateWorker();
-      };
+        worker.onmessage = (
+          event: MessageEvent<
+            | { type: 'PROGRESS'; progress: WorkerProgress }
+            | { type: 'COMPLETE'; dataset: AnalysisDataset }
+            | { type: 'ERROR'; message: string }
+          >,
+        ) => {
+          const msg = event.data;
+          if (msg.type === 'PROGRESS') {
+            setProgress(msg.progress);
+          } else if (msg.type === 'COMPLETE') {
+            setDataset(msg.dataset);
+            setSelectedFileId(null);
+            setActiveView('overview');
+            setProgress(null);
+            terminateWorker();
+          } else if (msg.type === 'ERROR') {
+            setErrorMessage(msg.message);
+            setProgress(null);
+            terminateWorker();
+          }
+        };
 
-      worker.postMessage({
-        type: 'PARSE_FILES',
-        folderName,
-        items,
-      });
+        worker.onerror = () => {
+          // Automatically fall back to async chunked main-thread parsing (e.g. strict CSP or file://)
+          terminateWorker();
+          void runMainThreadFallback(folderName, items);
+        };
+
+        worker.postMessage({
+          type: 'PARSE_FILES',
+          folderName,
+          items,
+        });
+      } catch {
+        void runMainThreadFallback(folderName, items);
+      }
     },
-    [terminateWorker],
+    [terminateWorker, runMainThreadFallback],
   );
 
   const handleLoadSample = useCallback(() => {
