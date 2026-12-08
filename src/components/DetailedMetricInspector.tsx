@@ -14,7 +14,7 @@ import {
 import { Pin, PinOff } from 'lucide-react';
 import { FileSummaryReport, TelemetryPoint } from '../types/secc';
 
-type MetricTab = 'current' | 'voltage' | 'soc' | 'power' | 'temp';
+type MetricTab = 'current' | 'voltage' | 'soc' | 'power' | 'temp' | 'cp' | 'latency';
 
 interface DetailedMetricInspectorProps {
   file: FileSummaryReport;
@@ -45,6 +45,16 @@ const TAB_CONFIG: Array<{ id: MetricTab; label: string; subtitle: string }> = [
     id: 'temp',
     label: '배터리 온도 (Temp)',
     subtitle: '충전 구간 배터리 온도 상승(ΔT) 및 열 임계 여유 분석',
+  },
+  {
+    id: 'cp',
+    label: 'CP 파일럿 (CP)',
+    subtitle: 'IEC 61851-1 Control Pilot 전압(12V/9V/6V) 및 PWM Duty 파형',
+  },
+  {
+    id: 'latency',
+    label: 'V2G 지연 (Latency)',
+    subtitle: 'ISO 15118-2/21 SECC 메시지 응답 시간(Req → Res) 및 2,000ms 성능 기준 검증',
   },
 ];
 
@@ -79,10 +89,34 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
 
-  // Reset cursor when switching files
+  const tabAvailability = useMemo(
+    () => ({
+      current: series.some((p) => p.current !== null || p.targetCurrent !== null),
+      voltage: series.some((p) => p.voltage !== null),
+      soc: series.some((p) => p.soc !== null),
+      power: series.some((p) => p.powerKw !== null),
+      temp: series.some((p) => p.batteryTemp !== null),
+      cp: series.some((p) => p.cpVoltage !== null || p.pwmDuty !== null),
+      latency: series.some((p) => p.v2gLatencyMs !== null),
+      measuredCurrent: series.some((p) => p.current !== null),
+    }),
+    [series],
+  );
+
+  // Reset cursor and auto-pick the richest available tab when switching files
   useEffect(() => {
     setHoveredIdx(null);
     setPinnedIdx(null);
+    if (!tabAvailability.measuredCurrent && tabAvailability.latency) {
+      setActiveTab('latency');
+    } else if (!tabAvailability.measuredCurrent && tabAvailability.cp) {
+      setActiveTab('cp');
+    } else if (!tabAvailability[activeTab]) {
+      const order: MetricTab[] = ['current', 'voltage', 'latency', 'cp', 'soc', 'power', 'temp'];
+      const firstAvail = order.find((t) => tabAvailability[t]);
+      if (firstAvail) setActiveTab(firstAvail);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.fileId]);
 
   const hasTargetCurrent = useMemo(
@@ -94,15 +128,25 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
     [series],
   );
 
-  // Default inspected point: pinned > hovered > peak charging midpoint > last point
   const defaultPointIdx = useMemo(() => {
     if (series.length === 0) return 0;
+    if (activeTab === 'latency') {
+      let peakIdx = 0;
+      let peakVal = -1;
+      for (const p of series) {
+        if (p.v2gLatencyMs !== null && p.v2gLatencyMs > peakVal) {
+          peakVal = p.v2gLatencyMs;
+          peakIdx = p.pointIdx;
+        }
+      }
+      if (peakVal >= 0) return peakIdx;
+    }
     const chargingPoints = series.filter((p) => p.isCharging);
     if (chargingPoints.length > 0) {
       return chargingPoints[Math.floor(chargingPoints.length / 2)].pointIdx;
     }
     return Math.floor(series.length / 2);
-  }, [series]);
+  }, [series, activeTab]);
 
   const activePointIdx = pinnedIdx ?? hoveredIdx ?? defaultPointIdx;
   const activePoint: TelemetryPoint | null = series[activePointIdx] ?? series[0] ?? null;
@@ -121,6 +165,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
     const targetVoltVals = series.map((p) => p.targetVoltage);
     const tempVals = series.map((p) => p.batteryTemp);
     const pwrVals = series.map((p) => p.powerKw);
+    const latVals = series.map((p) => p.v2gLatencyMs);
 
     const currDomain = computeDomain([...currVals, ...targetCurrVals], [0, 40], 8);
     const voltDomain = computeDomain([...voltVals, ...targetVoltVals], [190, 250], 15);
@@ -131,6 +176,8 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
       : voltDomain;
     const tempDomain = computeDomain(tempVals, [0, 55], 12);
     const pwrDomain = computeDomain(pwrVals, [0, 9], 2);
+    const rawLatDomain = computeDomain(latVals, [0, 2200], 200);
+    const latDomain: [number, number] = [0, Math.max(2200, Math.ceil(rawLatDomain[1]))];
 
     return {
       firstSoc,
@@ -144,6 +191,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
       voltDomain: finalVoltDomain,
       tempDomain: [Math.min(0, tempDomain[0]), Math.max(50, tempDomain[1])] as [number, number],
       pwrDomain: [0, Math.max(2, pwrDomain[1])] as [number, number],
+      latDomain,
     };
   }, [series, file.voltageAvg]);
 
@@ -170,7 +218,6 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
   const tabMeta = TAB_CONFIG.find((t) => t.id === activeTab)!;
   const showDots = series.length <= 24;
 
-  // Build right-side precision readout blocks based on activeTab
   const readoutBlocks = useMemo(() => {
     if (!activePoint) return [];
 
@@ -185,14 +232,14 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
       return [
         {
-          label: hasTargetCurrent ? 'TargetCurrent (요청/제한)' : '세션 평균 전류 (기준)',
+          label: hasTargetCurrent ? 'TargetCurrent (EVSE 제한)' : '세션 평균 전류 (기준)',
           value: target !== null ? `${target.toFixed(1)} A` : '-',
           valueClass: 'text-rose-700',
         },
         {
           label: 'PresentCurrent (실측)',
-          value: present !== null ? `${present.toFixed(1)} A` : '-',
-          valueClass: 'text-sky-800',
+          value: present !== null ? `${present.toFixed(1)} A` : '미기록 (EXI)',
+          valueClass: present !== null ? 'text-sky-800' : 'text-slate-400 text-lg',
         },
         {
           label: '전류 편차 (실측 - 기준)',
@@ -220,7 +267,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
       return [
         {
           label: hasTargetVoltage
-            ? 'TargetVoltage (목표)'
+            ? 'TargetVoltage (EV 최대)'
             : stats.isSinglePhaseAc
               ? 'AC 정격 기준 전압'
               : '세션 평균 전압',
@@ -228,7 +275,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
           valueClass: 'text-rose-700',
         },
         {
-          label: 'PresentVoltage (실측)',
+          label: 'PresentVoltage (실측/공칭)',
           value: present !== null ? `${present.toFixed(1)} V` : '-',
           valueClass: 'text-sky-800',
         },
@@ -249,8 +296,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
     if (activeTab === 'soc') {
       const soc = activePoint.soc;
-      const delta =
-        soc !== null && stats.firstSoc !== null ? soc - stats.firstSoc : null;
+      const delta = soc !== null && stats.firstSoc !== null ? soc - stats.firstSoc : null;
       const cellDiffMv =
         activePoint.cellMaxV !== null && activePoint.cellMinV !== null
           ? Math.round((activePoint.cellMaxV - activePoint.cellMinV) * 1000)
@@ -288,8 +334,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
     if (activeTab === 'power') {
       const pwr = activePoint.powerKw;
-      const ratio =
-        pwr !== null && stats.maxPower > 0 ? (pwr / stats.maxPower) * 100 : null;
+      const ratio = pwr !== null && stats.maxPower > 0 ? (pwr / stats.maxPower) * 100 : null;
       return [
         {
           label: '실측 충전 전력',
@@ -314,10 +359,87 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
       ];
     }
 
+    if (activeTab === 'cp') {
+      return [
+        {
+          label: 'CP 파일럿 전압 (Filtered)',
+          value: activePoint.cpVoltage !== null ? `${activePoint.cpVoltage.toFixed(1)} V` : '-',
+          valueClass: 'text-cyan-800',
+        },
+        {
+          label: 'IEC 61851-1 CP 상태',
+          value: activePoint.cpState ? `State ${activePoint.cpState}` : '-',
+          valueClass:
+            activePoint.cpState === 'E' || activePoint.cpState === 'F'
+              ? 'text-rose-700'
+              : activePoint.cpState === 'C'
+                ? 'text-emerald-700'
+                : 'text-slate-900',
+        },
+        {
+          label: 'CP PWM Duty Cycle',
+          value: activePoint.pwmDuty !== null ? `${activePoint.pwmDuty.toFixed(1)} %` : '-',
+          valueClass: 'text-indigo-700',
+        },
+        {
+          label: 'EVSE 가용 전류 (Target)',
+          value:
+            activePoint.targetCurrent !== null ? `${activePoint.targetCurrent.toFixed(1)} A` : '-',
+          valueClass: 'text-slate-900',
+        },
+      ];
+    }
+
+    if (activeTab === 'latency') {
+      const lat = activePoint.v2gLatencyMs;
+      const marginMs = lat !== null ? 2000 - lat : null;
+      const verdict =
+        lat === null
+          ? '-'
+          : lat > 2000
+            ? '✖ 표준 초과 (>2s)'
+            : lat >= 500
+              ? '▲ 지연 급증'
+              : lat > 50
+                ? '▲ 경미 지연'
+                : '✔ 정상 응답';
+      return [
+        {
+          label: '현재 V2G 응답지연 (Req→Res)',
+          value: lat !== null ? `${lat.toLocaleString()} ms` : '-',
+          valueClass:
+            lat !== null && lat > 2000
+              ? 'text-rose-700'
+              : lat !== null && lat >= 500
+                ? 'text-amber-700'
+                : 'text-sky-800',
+        },
+        {
+          label: 'ISO 성능 한계(2,000ms) 여유',
+          value: marginMs !== null ? `${marginMs.toLocaleString()} ms` : '-',
+          valueClass: marginMs !== null && marginMs < 0 ? 'text-rose-700' : 'text-slate-900',
+        },
+        {
+          label: 'V2G 메시지 단계',
+          value: activePoint.v2gState ?? '-',
+          valueClass: 'text-slate-800 text-lg',
+        },
+        {
+          label: '응답 성능 판정',
+          value: verdict,
+          valueClass:
+            lat !== null && lat > 2000
+              ? 'text-rose-700 text-lg'
+              : lat !== null && lat > 50
+                ? 'text-amber-700 text-lg'
+                : 'text-emerald-700 text-lg',
+        },
+      ];
+    }
+
     // temp tab
     const temp = activePoint.batteryTemp;
-    const tempDelta =
-      temp !== null && stats.firstTemp !== null ? temp - stats.firstTemp : null;
+    const tempDelta = temp !== null && stats.firstTemp !== null ? temp - stats.firstTemp : null;
     const marginToWarn = temp !== null ? 45 - temp : null;
     const thermalStatus =
       temp === null
@@ -366,7 +488,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      {/* Top Tab Strip (matching precision diagnostic tool layout) */}
+      {/* Top Tab Strip */}
       <div className="px-6 pt-5 pb-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -378,6 +500,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
         <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md">
           {TAB_CONFIG.map((tab) => {
             const isActive = activeTab === tab.id;
+            const hasData = tabAvailability[tab.id];
             return (
               <button
                 key={tab.id}
@@ -386,7 +509,9 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
                 className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                    : hasData
+                      ? 'text-slate-700 hover:text-slate-900 hover:bg-white/70'
+                      : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
                 {tab.label}
@@ -398,7 +523,6 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
       {/* Main Split: Left Precision Waveform Chart + Right Live Cursor Readout Card */}
       <div className="p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Single-Channel High-Resolution Chart */}
         <div className="xl:col-span-9 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs font-mono text-slate-500">
             <div className="flex items-center gap-4">
@@ -458,6 +582,24 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
                 <span className="inline-flex items-center gap-1.5 text-slate-700">
                   <span className="inline-block w-3 h-0.5 bg-rose-600" />
                   Battery Temp [°C]
+                </span>
+              )}
+              {activeTab === 'cp' && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 text-slate-700">
+                    <span className="inline-block w-3 h-0.5 bg-cyan-600" />
+                    CP Pilot Voltage [V]
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-slate-700">
+                    <span className="inline-block w-3 h-0.5 bg-indigo-600" />
+                    PWM Duty [%]
+                  </span>
+                </>
+              )}
+              {activeTab === 'latency' && (
+                <span className="inline-flex items-center gap-1.5 text-slate-700">
+                  <span className="inline-block w-3 h-0.5 bg-rose-600" />
+                  V2G SECC Response Latency [ms]
                 </span>
               )}
             </div>
@@ -751,11 +893,153 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
                   </>
                 )}
 
-                {/* Vertical Cursor Line (pinned or hovered) */}
+                {activeTab === 'cp' && (
+                  <>
+                    <YAxis
+                      yAxisId="cpv"
+                      domain={[0, 14]}
+                      ticks={[0, 3, 6, 9, 12]}
+                      tick={{ fontSize: 11, fill: '#0E7490', fontFamily: 'JetBrains Mono' }}
+                      label={{
+                        value: 'CP Pilot [V]',
+                        angle: -90,
+                        position: 'insideLeft',
+                        style: { fontSize: 11, fill: '#0E7490' },
+                      }}
+                    />
+                    <YAxis
+                      yAxisId="pwm"
+                      orientation="right"
+                      domain={[0, 105]}
+                      tick={{ fontSize: 11, fill: '#4F46E5', fontFamily: 'JetBrains Mono' }}
+                      label={{
+                        value: 'PWM Duty [%]',
+                        angle: 90,
+                        position: 'insideRight',
+                        style: { fontSize: 11, fill: '#4F46E5' },
+                      }}
+                    />
+                    <Tooltip
+                      labelFormatter={(v) => series[Number(v)]?.fullTimeStr ?? ''}
+                      contentStyle={{
+                        fontSize: '12px',
+                        fontFamily: 'JetBrains Mono, Noto Sans KR',
+                        borderColor: '#CBD5E1',
+                        borderRadius: '6px',
+                      }}
+                    />
+                    <ReferenceLine
+                      yAxisId="cpv"
+                      y={12}
+                      stroke="#94A3B8"
+                      strokeDasharray="3 3"
+                      label={{ value: 'State A (12V)', position: 'insideTopRight', fontSize: 10, fill: '#64748B' }}
+                    />
+                    <ReferenceLine
+                      yAxisId="cpv"
+                      y={9}
+                      stroke="#0284C7"
+                      strokeDasharray="3 3"
+                      label={{ value: 'State B (9V)', position: 'insideTopRight', fontSize: 10, fill: '#0284C7' }}
+                    />
+                    <ReferenceLine
+                      yAxisId="cpv"
+                      y={6}
+                      stroke="#059669"
+                      strokeDasharray="3 3"
+                      label={{ value: 'State C (6V)', position: 'insideTopRight', fontSize: 10, fill: '#059669' }}
+                    />
+                    <Area
+                      yAxisId="cpv"
+                      type="stepAfter"
+                      dataKey="cpVoltage"
+                      name="CP Pilot [V]"
+                      stroke="#0891B2"
+                      fill="#0891B2"
+                      fillOpacity={0.1}
+                      strokeWidth={2.2}
+                      dot={showDots ? { r: 2.5 } : false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      yAxisId="pwm"
+                      type="stepAfter"
+                      dataKey="pwmDuty"
+                      name="PWM Duty [%]"
+                      stroke="#4F46E5"
+                      strokeWidth={1.8}
+                      strokeDasharray="4 3"
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </>
+                )}
+
+                {activeTab === 'latency' && (
+                  <>
+                    <YAxis
+                      domain={stats.latDomain}
+                      tick={{ fontSize: 11, fill: '#BE123C', fontFamily: 'JetBrains Mono' }}
+                      label={{
+                        value: 'Latency [ms]',
+                        angle: -90,
+                        position: 'insideLeft',
+                        style: { fontSize: 11, fill: '#BE123C' },
+                      }}
+                    />
+                    <Tooltip
+                      labelFormatter={(v) => series[Number(v)]?.fullTimeStr ?? ''}
+                      contentStyle={{
+                        fontSize: '12px',
+                        fontFamily: 'JetBrains Mono, Noto Sans KR',
+                        borderColor: '#CBD5E1',
+                        borderRadius: '6px',
+                      }}
+                    />
+                    <ReferenceLine
+                      y={2000}
+                      stroke="#DC2626"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: 'ISO 15118-2/21 성능한계 2,000 ms',
+                        position: 'insideTopRight',
+                        fontSize: 10,
+                        fill: '#DC2626',
+                      }}
+                    />
+                    <ReferenceLine
+                      y={500}
+                      stroke="#D97706"
+                      strokeDasharray="3 3"
+                      label={{
+                        value: '지연 주의 500 ms',
+                        position: 'insideTopRight',
+                        fontSize: 10,
+                        fill: '#D97706',
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="v2gLatencyMs"
+                      name="V2G Latency [ms]"
+                      stroke="#DC2626"
+                      fill="#DC2626"
+                      fillOpacity={0.09}
+                      strokeWidth={2}
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </>
+                )}
+
+                {/* Vertical Cursor Line */}
                 {activePoint && (
                   <ReferenceLine
                     x={activePoint.pointIdx}
-                    yAxisId={activeTab === 'power' ? 'pwr' : undefined}
+                    yAxisId={activeTab === 'power' ? 'pwr' : activeTab === 'cp' ? 'cpv' : undefined}
                     stroke={pinnedIdx !== null ? '#C026D3' : '#94A3B8'}
                     strokeWidth={pinnedIdx !== null ? 1.8 : 1.2}
                     strokeDasharray={pinnedIdx !== null ? undefined : '3 3'}
@@ -785,9 +1069,7 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  setPinnedIdx((prev) => (prev !== null ? null : activePointIdx))
-                }
+                onClick={() => setPinnedIdx((prev) => (prev !== null ? null : activePointIdx))}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   pinnedIdx !== null
                     ? 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300'
@@ -848,6 +1130,15 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
             {activeTab === 'temp' && (
               <div>
                 최저 {file.battTempMin ?? '-'}°C · 최고 {file.battTempMax ?? '-'}°C
+              </div>
+            )}
+            {activeTab === 'cp' && (
+              <div>천이: {file.cpTransitions.slice(0, 6).join(', ') || '-'}</div>
+            )}
+            {activeTab === 'latency' && (
+              <div>
+                최대 {file.v2gMaxLatencyMs?.toLocaleString() ?? '-'}ms · 평균{' '}
+                {file.v2gAvgLatencyMs ?? '-'}ms · &gt;2s {file.v2gPerfViolationCount ?? 0}건
               </div>
             )}
             <div>{activePoint ? activePoint.fullTimeStr.slice(0, 10) : ''}</div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -30,6 +30,8 @@ interface ChannelState {
   current: boolean;
   powerKw: boolean;
   batteryTemp: boolean;
+  cpVoltage: boolean;
+  v2gLatencyMs: boolean;
 }
 
 const CP_TICK_LABELS: Record<number, string> = {
@@ -52,7 +54,7 @@ const CustomTooltip = ({
   const pt = payload[0].payload;
 
   return (
-    <div className="bg-white border border-slate-300 rounded-md p-3 text-xs shadow-sm min-w-[235px]">
+    <div className="bg-white border border-slate-300 rounded-md p-3 text-xs shadow-sm min-w-[250px]">
       <div className="font-mono font-semibold text-slate-900 pb-1.5 mb-2 border-b border-slate-100 flex items-center justify-between gap-4">
         <span>{pt.fullTimeStr}</span>
         <span className={pt.isCharging ? 'text-emerald-700' : 'text-slate-500'}>
@@ -61,35 +63,77 @@ const CustomTooltip = ({
       </div>
 
       <div className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono tabular-nums">
-        <span className="text-slate-500">SOC</span>
-        <span className="text-right font-semibold text-sky-700">
-          {pt.soc !== null ? `${pt.soc.toFixed(1)} %` : '-'}
-        </span>
+        {pt.soc !== null && (
+          <>
+            <span className="text-slate-500">SOC</span>
+            <span className="text-right font-semibold text-sky-700">{pt.soc.toFixed(1)} %</span>
+          </>
+        )}
 
         <span className="text-slate-500">전압</span>
         <span className="text-right font-semibold text-violet-700">
           {pt.voltage !== null ? `${pt.voltage.toFixed(1)} V` : '-'}
         </span>
 
-        <span className="text-slate-500">전류</span>
+        <span className="text-slate-500">
+          {pt.current !== null ? '실측 전류' : 'EVSE 제한전류'}
+        </span>
         <span className="text-right font-semibold text-emerald-700">
-          {pt.current !== null ? `${pt.current.toFixed(1)} A` : '-'}
+          {pt.current !== null
+            ? `${pt.current.toFixed(1)} A`
+            : pt.targetCurrent !== null
+              ? `${pt.targetCurrent.toFixed(1)} A`
+              : '-'}
         </span>
 
-        <span className="text-slate-500">전력</span>
-        <span className="text-right font-semibold text-amber-700">
-          {pt.powerKw !== null ? `${pt.powerKw.toFixed(2)} kW` : '-'}
-        </span>
+        {pt.powerKw !== null && (
+          <>
+            <span className="text-slate-500">전력</span>
+            <span className="text-right font-semibold text-amber-700">
+              {pt.powerKw.toFixed(2)} kW
+            </span>
+          </>
+        )}
 
-        <span className="text-slate-500">누적 전력량</span>
-        <span className="text-right text-slate-800">
-          {pt.energyKwh !== null ? `${pt.energyKwh.toFixed(3)} kWh` : '-'}
-        </span>
+        {pt.energyKwh !== null && (
+          <>
+            <span className="text-slate-500">누적 전력량</span>
+            <span className="text-right text-slate-800">{pt.energyKwh.toFixed(3)} kWh</span>
+          </>
+        )}
 
-        <span className="text-slate-500">배터리 온도</span>
-        <span className="text-right text-rose-700">
-          {pt.batteryTemp !== null ? `${pt.batteryTemp.toFixed(1)} °C` : '-'}
-        </span>
+        {pt.batteryTemp !== null && (
+          <>
+            <span className="text-slate-500">배터리 온도</span>
+            <span className="text-right text-rose-700">{pt.batteryTemp.toFixed(1)} °C</span>
+          </>
+        )}
+
+        {pt.cpVoltage !== null && (
+          <>
+            <span className="text-slate-500">CP 파일럿</span>
+            <span className="text-right font-semibold text-cyan-700">
+              {pt.cpVoltage.toFixed(1)} V{pt.pwmDuty !== null ? ` (${pt.pwmDuty}%)` : ''}
+            </span>
+          </>
+        )}
+
+        {pt.v2gLatencyMs !== null && (
+          <>
+            <span className="text-slate-500">V2G 응답지연</span>
+            <span
+              className={`text-right font-semibold ${
+                pt.v2gLatencyMs > 2000
+                  ? 'text-rose-700'
+                  : pt.v2gLatencyMs >= 50
+                    ? 'text-amber-700'
+                    : 'text-slate-800'
+              }`}
+            >
+              {pt.v2gLatencyMs.toLocaleString()} ms
+            </span>
+          </>
+        )}
 
         <span className="text-slate-500">CP / V2G</span>
         <span className="text-right text-slate-700 truncate">
@@ -141,61 +185,106 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     return files[0] ?? null;
   }, [files, selectedFileId]);
 
+  const series = useMemo(() => activeFile?.chartSeries ?? [], [activeFile]);
+
+  const channelStats = useMemo(() => {
+    let soc = 0;
+    let voltage = 0;
+    let current = 0;
+    let targetCurrent = 0;
+    let power = 0;
+    let temp = 0;
+    let cp = 0;
+    let cpVoltage = 0;
+    let latency = 0;
+    for (const p of series) {
+      if (p.soc !== null) soc++;
+      if (p.voltage !== null) voltage++;
+      if (p.current !== null) current++;
+      if (p.targetCurrent !== null) targetCurrent++;
+      if (p.powerKw !== null) power++;
+      if (p.batteryTemp !== null) temp++;
+      if (p.cpStateLevel !== null) cp++;
+      if (p.cpVoltage !== null) cpVoltage++;
+      if (p.v2gLatencyMs !== null) latency++;
+    }
+    return {
+      soc,
+      voltage,
+      current,
+      targetCurrent,
+      power,
+      temp,
+      cp,
+      cpVoltage,
+      latency,
+      hasNumeric: soc + voltage + current + targetCurrent + power + temp + cpVoltage + latency > 0,
+      isExiProtocolMode: soc === 0 && current === 0 && (cpVoltage > 0 || latency > 0),
+    };
+  }, [series]);
+
   const [channels, setChannels] = useState<ChannelState>({
     soc: true,
     voltage: true,
     current: true,
     powerKw: true,
     batteryTemp: false,
+    cpVoltage: true,
+    v2gLatencyMs: false,
   });
+
+  // Auto-adapt active channel toggles when switching between metered VAS logs and EXI-only SECC logs
+  useEffect(() => {
+    if (channelStats.isExiProtocolMode) {
+      setChannels({
+        soc: false,
+        voltage: channelStats.voltage > 0,
+        current: channelStats.targetCurrent > 0,
+        powerKw: false,
+        batteryTemp: false,
+        cpVoltage: channelStats.cpVoltage > 0,
+        v2gLatencyMs: channelStats.latency > 0,
+      });
+    } else {
+      setChannels((prev) => ({
+        ...prev,
+        soc: channelStats.soc > 0,
+        voltage: channelStats.voltage > 0,
+        current: channelStats.current > 0 || channelStats.targetCurrent > 0,
+        powerKw: channelStats.power > 0,
+        cpVoltage: channelStats.soc === 0 && channelStats.cpVoltage > 0,
+        v2gLatencyMs: channelStats.soc === 0 && channelStats.latency > 0,
+      }));
+    }
+  }, [
+    activeFile?.fileId,
+    channelStats.isExiProtocolMode,
+    channelStats.soc,
+    channelStats.voltage,
+    channelStats.current,
+    channelStats.targetCurrent,
+    channelStats.power,
+    channelStats.cpVoltage,
+    channelStats.latency,
+  ]);
 
   const toggleChannel = (key: keyof ChannelState) => {
     setChannels((prev) => ({ ...prev, [key]: !prev[key] }));
   };
-
-  const series = useMemo(() => activeFile?.chartSeries ?? [], [activeFile]);
 
   const fileAnomalies = useMemo(() => {
     if (!activeFile) return [];
     return anomalies.filter((a) => a.fileId === activeFile.fileId);
   }, [anomalies, activeFile]);
 
-  // Detect which numeric channels actually have values in this file
-  const channelStats = useMemo(() => {
-    let soc = 0;
-    let voltage = 0;
-    let current = 0;
-    let power = 0;
-    let temp = 0;
-    let cp = 0;
-    for (const p of series) {
-      if (p.soc !== null) soc++;
-      if (p.voltage !== null) voltage++;
-      if (p.current !== null) current++;
-      if (p.powerKw !== null) power++;
-      if (p.batteryTemp !== null) temp++;
-      if (p.cpStateLevel !== null) cp++;
-    }
-    return {
-      soc,
-      voltage,
-      current,
-      power,
-      temp,
-      cp,
-      hasNumeric: soc + voltage + current + power + temp > 0,
-    };
-  }, [series]);
-
-  // Dynamic adaptive domains so AC 220V, 3-phase 380V, or 400V/800V VAS Pack Voltage never clip
   const domains = useMemo(() => {
     const voltages = series.map((p) => p.voltage);
-    const currents = series.map((p) => p.current);
+    const currents = series.map((p) => p.current ?? p.targetCurrent);
     const powers = series.map((p) => p.powerKw);
     const temps = series.map((p) => p.batteryTemp);
+    const latencies = series.map((p) => p.v2gLatencyMs);
 
     const voltDomain = computePaddedDomain(voltages, [180, 260], 0.1, 20);
-    // Keep 198-242 reference band visible when voltage is in typical single-phase AC 220V range
     const isSinglePhaseAc =
       channelStats.voltage > 0 && voltDomain[0] >= 100 && voltDomain[1] <= 290;
     const adjustedVoltDomain: [number, number] = isSinglePhaseAc
@@ -207,12 +296,17 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     if (channels.current) leftCandidates.push(...currents);
     if (channels.powerKw) leftCandidates.push(...series.map((p) => p.powerScaled));
     if (channels.batteryTemp) leftCandidates.push(...temps);
+    if (channels.cpVoltage) leftCandidates.push(...series.map((p) => p.cpVoltage));
 
-    const rawLeft = computePaddedDomain(leftCandidates, [0, 100], 0.1, 20);
+    const rawLeft = computePaddedDomain(leftCandidates, [0, 40], 0.12, 14);
     const leftDomain: [number, number] = [
       Math.min(0, rawLeft[0]),
-      Math.max(100, rawLeft[1]),
+      Math.max(channelStats.isExiProtocolMode ? 36 : 100, rawLeft[1]),
     ];
+
+    const rightIsLatency = channels.v2gLatencyMs && channelStats.latency > 0 && !channels.voltage;
+    const latDomain = computePaddedDomain(latencies, [0, 2200], 0.1, 200);
+    const adjustedLatDomain: [number, number] = [0, Math.max(2200, latDomain[1])];
 
     const currDomain = computePaddedDomain(currents, [0, 40], 0.15, 10);
     const pwrDomain = computePaddedDomain(powers, [0, 9], 0.15, 2);
@@ -220,13 +314,16 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
 
     return {
       leftDomain,
+      rightIsLatency,
+      rightDomain: rightIsLatency ? adjustedLatDomain : adjustedVoltDomain,
       voltDomain: adjustedVoltDomain,
+      latDomain: adjustedLatDomain,
       isSinglePhaseAc,
       currDomain: [Math.min(0, currDomain[0]), Math.max(10, currDomain[1])] as [number, number],
       pwrDomain: [0, Math.max(2, pwrDomain[1])] as [number, number],
       tempDomain: [Math.min(0, tempDomain[0]), Math.max(50, tempDomain[1])] as [number, number],
     };
-  }, [series, channels, channelStats.voltage]);
+  }, [series, channels, channelStats.voltage, channelStats.latency, channelStats.isExiProtocolMode]);
 
   const chargeWindowRange = useMemo(() => {
     if (series.length === 0) return null;
@@ -264,84 +361,148 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
   return (
     <div className="space-y-6">
       {/* Control Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div>
-            <label htmlFor="profile-file-select" className="block text-xs text-slate-500 mb-1">
-              분석 대상 로그 파일
-            </label>
-            <select
-              id="profile-file-select"
-              value={activeFile.fileId}
-              onChange={(e) => onSelectFile(e.target.value)}
-              className="text-sm font-mono font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              {files.map((f) => (
-                <option key={f.fileId} value={f.fileId}>
-                  {f.fileName} ({f.fileKind === 'error' ? '.error' : '.log'}) —{' '}
-                  {f.healthStatus === 'critical'
-                    ? '이상'
-                    : f.healthStatus === 'warning'
-                      ? '주의'
-                      : '정상'}
-                </option>
-              ))}
-            </select>
+      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <div>
+              <label htmlFor="profile-file-select" className="block text-xs text-slate-500 mb-1">
+                분석 대상 로그 파일
+              </label>
+              <select
+                id="profile-file-select"
+                value={activeFile.fileId}
+                onChange={(e) => onSelectFile(e.target.value)}
+                className="text-sm font-mono font-medium text-slate-900 bg-slate-50 border border-slate-300 rounded-md px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                {files.map((f) => (
+                  <option key={f.fileId} value={f.fileId}>
+                    {f.fileName} ({f.fileKind === 'error' ? '.error' : '.log'}) —{' '}
+                    {f.healthStatus === 'critical'
+                      ? '이상'
+                      : f.healthStatus === 'warning'
+                        ? '주의'
+                        : '정상'}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1 pt-4">
+              <span>실제 충전: {formatDuration(activeFile.chargeDurationSec)}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                SOC:{' '}
+                {activeFile.socStart !== null && activeFile.socEnd !== null
+                  ? `${activeFile.socStart}% → ${activeFile.socEnd}% (Δ${
+                      (activeFile.socDelta ?? 0) >= 0 ? '+' : ''
+                    }${activeFile.socDelta}%)`
+                  : activeFile.vasServiceInfo
+                    ? 'VAS TCP 분리전송'
+                    : '미수신'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {activeFile.energyKwh !== null
+                  ? `충전량: ${activeFile.energyKwh.toFixed(2)} kWh`
+                  : activeFile.v2gMaxLatencyMs !== null && activeFile.v2gMaxLatencyMs !== undefined
+                    ? `최대 V2G 지연: ${activeFile.v2gMaxLatencyMs.toLocaleString()} ms`
+                    : '충전량: -'}
+              </span>
+            </div>
           </div>
 
-          <div className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1 pt-4">
-            <span>실제 충전: {formatDuration(activeFile.chargeDurationSec)}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              SOC:{' '}
-              {activeFile.socStart !== null && activeFile.socEnd !== null
-                ? `${activeFile.socStart}% → ${activeFile.socEnd}% (Δ${
-                    (activeFile.socDelta ?? 0) >= 0 ? '+' : ''
-                  }${activeFile.socDelta}%)`
-                : '미수신'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              충전량: {activeFile.energyKwh !== null ? `${activeFile.energyKwh.toFixed(2)} kWh` : '-'}
-            </span>
+          {/* Channel Toggle Segmented Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'soc', label: 'SOC (%)', dot: '#0284C7', count: channelStats.soc },
+                { key: 'voltage', label: '전압 (V)', dot: '#7C3AED', count: channelStats.voltage },
+                {
+                  key: 'current',
+                  label: channelStats.current > 0 ? '전류 (A)' : '제한전류 (A)',
+                  dot: '#059669',
+                  count: channelStats.current + channelStats.targetCurrent,
+                },
+                { key: 'powerKw', label: '전력 (kW)', dot: '#D97706', count: channelStats.power },
+                { key: 'batteryTemp', label: '온도 (°C)', dot: '#E11D48', count: channelStats.temp },
+                { key: 'cpVoltage', label: 'CP 전압 (V)', dot: '#0891B2', count: channelStats.cpVoltage },
+                { key: 'v2gLatencyMs', label: 'V2G 지연 (ms)', dot: '#DC2626', count: channelStats.latency },
+              ] as const
+            ).map((ch) => {
+              const active = channels[ch.key];
+              return (
+                <button
+                  key={ch.key}
+                  type="button"
+                  onClick={() => toggleChannel(ch.key)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <span
+                    className="inline-block w-2.5 h-0.5 rounded-none"
+                    style={{ backgroundColor: active ? '#FFFFFF' : ch.dot }}
+                  />
+                  {ch.label}
+                  {ch.count === 0 && <span className="text-slate-400">(없음)</span>}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Channel Toggle Segmented Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { key: 'soc', label: 'SOC (%)', dot: '#0284C7', count: channelStats.soc },
-              { key: 'voltage', label: '전압 (V)', dot: '#7C3AED', count: channelStats.voltage },
-              { key: 'current', label: '전류 (A)', dot: '#059669', count: channelStats.current },
-              { key: 'powerKw', label: '전력 (kW)', dot: '#D97706', count: channelStats.power },
-              { key: 'batteryTemp', label: '온도 (°C)', dot: '#E11D48', count: channelStats.temp },
-            ] as const
-          ).map((ch) => {
-            const active = channels[ch.key];
-            return (
-              <button
-                key={ch.key}
-                type="button"
-                onClick={() => toggleChannel(ch.key)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                  active
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+        {/* ISO 15118-2 EXI Decoded Session Strip */}
+        {(activeFile.exiDecodedCount ?? 0) > 0 && (
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">EXI 디코딩 프레임</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {(activeFile.exiDecodedCount ?? 0).toLocaleString()}건
+                {activeFile.v2gParseDisabled ? ' (.v2g_parse=0)' : ''}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">EVSEID / EVCCID</div>
+              <div className="font-semibold text-slate-900 mt-0.5 truncate">
+                {activeFile.evseId ?? '-'} / {activeFile.evccId ?? '-'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">SLAC 감쇠 / 링크</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {activeFile.slacAvgAttenDb ?? '-'} dB / {activeFile.slacLinkTimeMs ?? '-'} ms
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">SDP 응답 / 개시</div>
+              <div className="font-semibold text-slate-900 mt-0.5">
+                {activeFile.sdpLatencyMs ?? '-'} ms /{' '}
+                {activeFile.sdpSequenceMs !== null && activeFile.sdpSequenceMs !== undefined
+                  ? `${(activeFile.sdpSequenceMs / 1000).toFixed(2)}s`
+                  : '-'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">V2G 응답지연 (최대/평균)</div>
+              <div
+                className={`font-semibold mt-0.5 ${
+                  (activeFile.v2gPerfViolationCount ?? 0) > 0 ? 'text-rose-700' : 'text-emerald-700'
                 }`}
               >
-                <span
-                  className="inline-block w-2.5 h-0.5 rounded-none"
-                  style={{ backgroundColor: active ? '#FFFFFF' : ch.dot }}
-                />
-                {ch.label}
-                {ch.count === 0 && (
-                  <span className={active ? 'text-slate-400' : 'text-slate-400'}>(없음)</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                {activeFile.v2gMaxLatencyMs?.toLocaleString() ?? '-'} /{' '}
+                {activeFile.v2gAvgLatencyMs ?? '-'} ms
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-sans text-slate-400">EV 협상 / VAS 채널</div>
+              <div className="font-semibold text-slate-800 mt-0.5 truncate" title={activeFile.vasServiceInfo ?? activeFile.evParamsSummary ?? ''}>
+                {activeFile.evParamsSummary ?? activeFile.vasServiceInfo ?? '-'}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Integrated Charging Profile Chart */}
@@ -357,8 +518,9 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             </p>
           </div>
           <div className="text-xs font-mono text-slate-500 tabular-nums">
-            시계열 포인트 {series.length.toLocaleString()}개 · SOC {channelStats.soc} · 전압{' '}
-            {channelStats.voltage} · 전류 {channelStats.current}
+            시계열 포인트 {series.length.toLocaleString()}개 · CP {channelStats.cpVoltage} · V2G지연{' '}
+            {channelStats.latency} · 전압 {channelStats.voltage} · 전류{' '}
+            {channelStats.current + channelStats.targetCurrent}
           </div>
         </div>
 
@@ -370,7 +532,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
           <div className="space-y-4">
             <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-md text-xs text-amber-900">
               <p className="font-semibold">
-                이 로그 파일에서 수치 계측값(SOC, 전압, 전류, 전력, 온도)이 감지되지 않았습니다.
+                이 로그 파일에서 수치 계측값(SOC, 전압, 전류, CP 파일럿, V2G 지연)이 감지되지 않았습니다.
               </p>
               <p className="mt-1 text-amber-800">
                 아래 CP 제어 상태 타임라인 및 로그 샘플을 확인하거나, 상단 파일 선택기에서 충전
@@ -431,7 +593,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
               <ComposedChart
                 key={`main-${activeFile.fileId}`}
                 data={series}
-                margin={{ top: 12, right: 20, left: 4, bottom: 8 }}
+                margin={{ top: 12, right: 24, left: 4, bottom: 8 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis
@@ -445,7 +607,9 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                   domain={domains.leftDomain}
                   tick={{ fontSize: 11, fill: '#0284C7', fontFamily: 'JetBrains Mono' }}
                   label={{
-                    value: 'SOC(%) · 전류(A) · 전력(kW×10)',
+                    value: channelStats.isExiProtocolMode
+                      ? '제한전류(A) · CP전압(V)'
+                      : 'SOC(%) · 전류(A) · CP(V)',
                     angle: -90,
                     position: 'insideLeft',
                     style: { fontSize: 11, fill: '#64748B' },
@@ -454,13 +618,17 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                 <YAxis
                   yAxisId="right"
                   orientation="right"
-                  domain={domains.voltDomain}
-                  tick={{ fontSize: 11, fill: '#7C3AED', fontFamily: 'JetBrains Mono' }}
+                  domain={domains.rightDomain}
+                  tick={{
+                    fontSize: 11,
+                    fill: domains.rightIsLatency ? '#DC2626' : '#7C3AED',
+                    fontFamily: 'JetBrains Mono',
+                  }}
                   label={{
-                    value: '전압 (V)',
+                    value: domains.rightIsLatency ? 'V2G 응답지연 (ms)' : '전압 (V)',
                     angle: 90,
                     position: 'insideRight',
-                    style: { fontSize: 11, fill: '#7C3AED' },
+                    style: { fontSize: 11, fill: domains.rightIsLatency ? '#DC2626' : '#7C3AED' },
                   }}
                 />
                 <Tooltip content={<CustomTooltip />} />
@@ -514,6 +682,20 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     isAnimationActive={false}
                   />
                 )}
+                {channels.current && channelStats.current === 0 && channelStats.targetCurrent > 0 && (
+                  <Line
+                    yAxisId="left"
+                    type="stepAfter"
+                    dataKey="targetCurrent"
+                    name="EVSE 제한전류 (A)"
+                    stroke="#059669"
+                    strokeWidth={2}
+                    strokeDasharray="5 3"
+                    dot={showDots ? { r: 2.5 } : false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
                 {channels.powerKw && channelStats.power > 0 && (
                   <Line
                     yAxisId="left"
@@ -541,7 +723,22 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     isAnimationActive={false}
                   />
                 )}
-                {channels.voltage && channelStats.voltage > 0 && (
+                {channels.cpVoltage && channelStats.cpVoltage > 0 && (
+                  <Area
+                    yAxisId="left"
+                    type="stepAfter"
+                    dataKey="cpVoltage"
+                    name="CP 파일럿 전압 (V)"
+                    stroke="#0891B2"
+                    fill="#0891B2"
+                    fillOpacity={0.08}
+                    strokeWidth={2}
+                    dot={showDots ? { r: 2.5 } : false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {channels.voltage && channelStats.voltage > 0 && !domains.rightIsLatency && (
                   <Line
                     yAxisId="right"
                     type="monotone"
@@ -550,6 +747,19 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     stroke="#7C3AED"
                     strokeWidth={1.8}
                     dot={showDots ? { r: 2.5 } : false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {channels.v2gLatencyMs && channelStats.latency > 0 && (
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="v2gLatencyMs"
+                    name="V2G 응답지연 (ms)"
+                    stroke="#DC2626"
+                    strokeWidth={1.6}
+                    dot={false}
                     connectNulls
                     isAnimationActive={false}
                   />
@@ -570,7 +780,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
         )}
       </div>
 
-      {/* Dedicated Tabbed Single-Channel Detailed Waveform Inspector (Current / Voltage / SOC / Power / Temp) */}
+      {/* Dedicated Tabbed Single-Channel Detailed Waveform Inspector */}
       {channelStats.hasNumeric && <DetailedMetricInspector file={activeFile} />}
 
       {/* Secondary Split Telemetry Panels */}
@@ -584,7 +794,10 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
               </h3>
               <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
                 전압 범위: {activeFile.voltageMin ?? '-'}V ~ {activeFile.voltageMax ?? '-'}V (평균{' '}
-                {activeFile.voltageAvg ?? '-'}V) · 최대 전류 {activeFile.currentMax ?? '-'}A
+                {activeFile.voltageAvg ?? '-'}V) ·{' '}
+                {channelStats.current > 0
+                  ? `최대 실측전류 ${activeFile.currentMax ?? '-'}A`
+                  : `EVSE 협상 제한전류 (TargetCurrent)`}
               </p>
             </div>
 
@@ -646,6 +859,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     yAxisId="volt"
                     type="monotone"
                     dataKey="voltage"
+                    name="전압 (V)"
                     stroke="#7C3AED"
                     strokeWidth={2}
                     dot={showDots ? { r: 2.5 } : false}
@@ -654,8 +868,9 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                   />
                   <Line
                     yAxisId="curr"
-                    type="monotone"
-                    dataKey="current"
+                    type={channelStats.current > 0 ? 'monotone' : 'stepAfter'}
+                    dataKey={channelStats.current > 0 ? 'current' : 'targetCurrent'}
+                    name={channelStats.current > 0 ? '전류 (A)' : 'EVSE 제한전류 (A)'}
                     stroke="#059669"
                     strokeWidth={2}
                     dot={showDots ? { r: 2.5 } : false}
@@ -667,83 +882,165 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             </div>
           </div>
 
-          {/* VAS BatteryData Thermal & Power Profile */}
-          <div className="bg-white border border-slate-200 rounded-lg p-6">
-            <div className="mb-4">
-              <h3 className="text-sm font-semibold text-slate-900">
-                VAS BatteryData 열 특성 및 충전 전력 추이
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                배터리 온도: {activeFile.battTempMin ?? '-'}°C ~ {activeFile.battTempMax ?? '-'}°C ·
-                평균 SOH: {activeFile.sohAvg !== null ? `${activeFile.sohAvg}%` : '-'} · VAS 수신:{' '}
-                {activeFile.vasPacketCount.toLocaleString()}건
-              </p>
-            </div>
+          {/* Right Split Panel: ISO 15118-21 V2G Latency & CP Pilot (when EXI-only) OR VAS Thermal & Power */}
+          {channelStats.temp === 0 && channelStats.latency > 0 ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-6">
+              <div className="mb-4">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  ISO 15118-2/21 V2G 응답지연(ms) 및 CP 파일럿(V) 추이
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  최대 {activeFile.v2gMaxLatencyMs?.toLocaleString() ?? '-'} ms · 평균{' '}
+                  {activeFile.v2gAvgLatencyMs ?? '-'} ms · 2s 초과{' '}
+                  {activeFile.v2gPerfViolationCount ?? 0}건 · &gt;50ms 지연{' '}
+                  {activeFile.v2gSlowRespCount ?? 0}건
+                </p>
+              </div>
 
-            <div className="w-full">
-              <ResponsiveContainer width="100%" height={260} minWidth={0}>
-                <ComposedChart
-                  key={`vas-${activeFile.fileId}`}
-                  data={series}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis
-                    dataKey="pointIdx"
-                    tickFormatter={formatXTick}
-                    tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                    minTickGap={40}
-                  />
-                  <YAxis
-                    yAxisId="temp"
-                    domain={domains.tempDomain}
-                    tick={{ fontSize: 10, fill: '#E11D48', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <YAxis
-                    yAxisId="pwr"
-                    orientation="right"
-                    domain={domains.pwrDomain}
-                    tick={{ fontSize: 10, fill: '#D97706', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <Tooltip content={<CustomTooltip />} />
-                  <ReferenceLine
-                    yAxisId="temp"
-                    y={45}
-                    stroke="#D97706"
-                    strokeDasharray="3 3"
-                    label={{
-                      value: '주의 45°C',
-                      position: 'insideTopRight',
-                      fontSize: 10,
-                      fill: '#D97706',
-                    }}
-                  />
-                  <Area
-                    yAxisId="pwr"
-                    type="monotone"
-                    dataKey="powerKw"
-                    stroke="#D97706"
-                    fill="#D97706"
-                    fillOpacity={0.1}
-                    strokeWidth={1.8}
-                    dot={false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="temp"
-                    type="monotone"
-                    dataKey="batteryTemp"
-                    stroke="#E11D48"
-                    strokeWidth={2.2}
-                    dot={showDots ? { r: 2.5 } : false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
+              <div className="w-full">
+                <ResponsiveContainer width="100%" height={260} minWidth={0}>
+                  <ComposedChart
+                    key={`lat-${activeFile.fileId}`}
+                    data={series}
+                    margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis
+                      dataKey="pointIdx"
+                      tickFormatter={formatXTick}
+                      tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
+                      minTickGap={40}
+                    />
+                    <YAxis
+                      yAxisId="lat"
+                      domain={domains.latDomain}
+                      tick={{ fontSize: 10, fill: '#DC2626', fontFamily: 'JetBrains Mono' }}
+                    />
+                    <YAxis
+                      yAxisId="cpv"
+                      orientation="right"
+                      domain={[0, 14]}
+                      tick={{ fontSize: 10, fill: '#0891B2', fontFamily: 'JetBrains Mono' }}
+                    />
+                    <Tooltip content={<CustomTooltip />} />
+                    <ReferenceLine
+                      yAxisId="lat"
+                      y={2000}
+                      stroke="#DC2626"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: 'ISO 성능한계 2,000ms',
+                        position: 'insideTopRight',
+                        fontSize: 10,
+                        fill: '#DC2626',
+                      }}
+                    />
+                    <Area
+                      yAxisId="cpv"
+                      type="stepAfter"
+                      dataKey="cpVoltage"
+                      name="CP 파일럿 (V)"
+                      stroke="#0891B2"
+                      fill="#0891B2"
+                      fillOpacity={0.08}
+                      strokeWidth={1.8}
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      yAxisId="lat"
+                      type="monotone"
+                      dataKey="v2gLatencyMs"
+                      name="V2G 응답지연 (ms)"
+                      stroke="#DC2626"
+                      strokeWidth={1.8}
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-lg p-6">
+              <div className="mb-4">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  VAS BatteryData 열 특성 및 충전 전력 추이
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  배터리 온도: {activeFile.battTempMin ?? '-'}°C ~ {activeFile.battTempMax ?? '-'}°C ·
+                  평균 SOH: {activeFile.sohAvg !== null ? `${activeFile.sohAvg}%` : '-'} · VAS 수신:{' '}
+                  {activeFile.vasPacketCount.toLocaleString()}건
+                </p>
+              </div>
+
+              <div className="w-full">
+                <ResponsiveContainer width="100%" height={260} minWidth={0}>
+                  <ComposedChart
+                    key={`vas-${activeFile.fileId}`}
+                    data={series}
+                    margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis
+                      dataKey="pointIdx"
+                      tickFormatter={formatXTick}
+                      tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
+                      minTickGap={40}
+                    />
+                    <YAxis
+                      yAxisId="temp"
+                      domain={domains.tempDomain}
+                      tick={{ fontSize: 10, fill: '#E11D48', fontFamily: 'JetBrains Mono' }}
+                    />
+                    <YAxis
+                      yAxisId="pwr"
+                      orientation="right"
+                      domain={domains.pwrDomain}
+                      tick={{ fontSize: 10, fill: '#D97706', fontFamily: 'JetBrains Mono' }}
+                    />
+                    <Tooltip content={<CustomTooltip />} />
+                    <ReferenceLine
+                      yAxisId="temp"
+                      y={45}
+                      stroke="#D97706"
+                      strokeDasharray="3 3"
+                      label={{
+                        value: '주의 45°C',
+                        position: 'insideTopRight',
+                        fontSize: 10,
+                        fill: '#D97706',
+                      }}
+                    />
+                    <Area
+                      yAxisId="pwr"
+                      type="monotone"
+                      dataKey="powerKw"
+                      stroke="#D97706"
+                      fill="#D97706"
+                      fillOpacity={0.1}
+                      strokeWidth={1.8}
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      yAxisId="temp"
+                      type="monotone"
+                      dataKey="batteryTemp"
+                      stroke="#E11D48"
+                      strokeWidth={2.2}
+                      dot={showDots ? { r: 2.5 } : false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

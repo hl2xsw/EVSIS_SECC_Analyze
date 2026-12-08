@@ -12,6 +12,7 @@ import {
   parseSeccLine,
   summarizeAndDiagnoseFile,
 } from './seccParser';
+import { clearExiDecoderCache } from './iso15118ExiDecoder';
 
 export interface BatchInputItem {
   file: File;
@@ -27,6 +28,7 @@ export async function processLogFilesBatch(
   onProgress: (progress: WorkerProgress) => void,
   options?: { yieldToMainThread?: boolean; signal?: AbortSignal },
 ): Promise<AnalysisDataset> {
+  clearExiDecoderCache();
   const startTime = performance.now();
   const shouldYield = options?.yieldToMainThread ?? false;
   const signal = options?.signal;
@@ -106,7 +108,7 @@ export async function processLogFilesBatch(
       bytesProcessed += buf.byteLength;
 
       const combined = leftover + text;
-      const lines = combined.split(/\r?\n/);
+      const lines = combined.split(/\r\n|\n|\r/);
       leftover = isLastChunk ? '' : (lines.pop() ?? '');
 
       for (let i = 0; i < lines.length; i++) {

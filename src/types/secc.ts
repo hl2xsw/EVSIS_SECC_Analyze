@@ -13,6 +13,19 @@ export type AnomalyCategory =
   | 'hardware'
   | 'error_file';
 
+export type ConformanceVerdict = 'PASS' | 'WARN' | 'FAIL' | 'INFO';
+
+export interface IsoConformanceCheck {
+  id: string;
+  clause: string;
+  standardRef: string;
+  name: string;
+  verdict: ConformanceVerdict;
+  measured: string;
+  threshold: string;
+  detail: string;
+}
+
 export interface SeccLogRow {
   id: number;
   fileId: string;
@@ -24,7 +37,10 @@ export interface SeccLogRow {
   level: LogLevel;
   module: string;
   cpState: string | null;
+  cpVoltage: number | null;
   v2gState: string | null;
+  v2gDirection?: 'RX' | 'TX' | null;
+  v2gLatencyMs?: number | null;
   responseCode: string | null;
   soc: number | null;
   soh: number | null;
@@ -63,6 +79,9 @@ export interface TelemetryPoint {
   cellMinV: number | null;
   cpState: string | null;
   cpStateLevel: number | null;
+  cpVoltage: number | null;
+  pwmDuty: number | null;
+  v2gLatencyMs: number | null;
   v2gState: string | null;
   isCharging: boolean;
   hasAnomaly: boolean;
@@ -95,6 +114,8 @@ export interface FileSummaryReport {
   fileSizeBytes: number;
   firmwareVersion: string;
   evccId: string | null;
+  evseId?: string | null;
+  sessionId?: string | null;
   totalLines: number;
   parsedRows: number;
   errorLineCount: number;
@@ -128,6 +149,20 @@ export interface FileSummaryReport {
   vasReceptionRatePct: number | null;
   v2gStagesReached: string[];
   cpTransitions: string[];
+  // ISO 15118-2 / 15118-3 / 15118-21 Protocol & Timing Metrics
+  exiDecodedCount?: number;
+  v2gParseDisabled?: boolean;
+  slacAvgAttenDb?: number | null;
+  slacLinkTimeMs?: number | null;
+  sdpLatencyMs?: number | null;
+  sdpSequenceMs?: number | null;
+  v2gMaxLatencyMs?: number | null;
+  v2gAvgLatencyMs?: number | null;
+  v2gSlowRespCount?: number;
+  v2gPerfViolationCount?: number;
+  vasServiceInfo?: string | null;
+  evParamsSummary?: string | null;
+  conformanceChecks?: IsoConformanceCheck[];
   anomalyCount: number;
   criticalCount: number;
   warningCount: number;

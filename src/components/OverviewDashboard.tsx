@@ -50,8 +50,17 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         socDelta: f.socDelta ?? 0,
         anomalyCount: f.anomalyCount,
         chargeMin: Math.round(f.chargeDurationSec / 60),
+        v2gMaxLatencyMs: f.v2gMaxLatencyMs ?? 0,
       })),
     [dataset.files],
+  );
+
+  const isExiComparisonMode = useMemo(
+    () =>
+      dataset.totalEnergyKwh === 0 &&
+      dataset.avgSocDelta === null &&
+      dataset.files.some((f) => (f.exiDecodedCount ?? 0) > 0 || f.chargeDurationSec > 0),
+    [dataset],
   );
 
   const previewFile: FileSummaryReport | null = useMemo(() => {
@@ -60,6 +69,27 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     }
     return dataset.files[0] ?? null;
   }, [dataset.files, selectedFileId]);
+
+  const previewUsesExiMode = useMemo(() => {
+    if (!previewFile) return false;
+    const hasSocOrCurr = previewFile.chartSeries.some(
+      (p) => p.soc !== null || p.current !== null,
+    );
+    const hasExiTelemetry = previewFile.chartSeries.some(
+      (p) => p.cpVoltage !== null || p.v2gLatencyMs !== null,
+    );
+    return !hasSocOrCurr && hasExiTelemetry;
+  }, [previewFile]);
+
+  const conformanceSummary = useMemo(() => {
+    const checks = previewFile?.conformanceChecks ?? [];
+    return {
+      checks,
+      pass: checks.filter((c) => c.verdict === 'PASS').length,
+      warn: checks.filter((c) => c.verdict === 'WARN').length,
+      fail: checks.filter((c) => c.verdict === 'FAIL').length,
+    };
+  }, [previewFile]);
 
   const topAnomalies = useMemo(() => {
     const base = selectedFileId
@@ -124,7 +154,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             {dataset.totalLines.toLocaleString()}
           </div>
           <div className="text-xs font-mono text-slate-500 mt-1">
-            {(dataset.totalBytes / 1024).toFixed(1)} KB 처리
+            {dataset.totalBytes >= 1024 * 1024
+              ? `${(dataset.totalBytes / (1024 * 1024)).toFixed(2)} MB 처리`
+              : `${(dataset.totalBytes / 1024).toFixed(1)} KB 처리`}
           </div>
         </div>
 
@@ -137,21 +169,57 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">누적 충전 전력량</div>
-          <div className="text-2xl font-mono font-bold tabular-nums text-sky-700 mt-1">
-            {dataset.totalEnergyKwh.toFixed(2)}
-            <span className="text-xs font-normal text-slate-400 ml-1">kWh</span>
+          <div className="text-xs text-slate-500">
+            {previewUsesExiMode ? 'EXI 디코딩 프레임' : '누적 충전 전력량'}
           </div>
-          <div className="text-xs text-slate-500 mt-1">계량/적산 합계</div>
+          <div className="text-2xl font-mono font-bold tabular-nums text-sky-700 mt-1">
+            {previewUsesExiMode ? (
+              <>
+                {(previewFile?.exiDecodedCount ?? 0).toLocaleString()}
+                <span className="text-xs font-normal text-slate-400 ml-1">건</span>
+              </>
+            ) : (
+              <>
+                {dataset.totalEnergyKwh.toFixed(2)}
+                <span className="text-xs font-normal text-slate-400 ml-1">kWh</span>
+              </>
+            )}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            {previewUsesExiMode ? 'ISO 15118-2 EXI/SDP' : '계량/적산 합계'}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="text-xs text-slate-500">평균 SOC 상승</div>
-          <div className="text-2xl font-mono font-bold tabular-nums text-emerald-700 mt-1">
-            {dataset.avgSocDelta !== null ? `+${dataset.avgSocDelta.toFixed(1)}` : '-'}
-            <span className="text-xs font-normal text-slate-400 ml-1">%</span>
+          <div className="text-xs text-slate-500">
+            {previewUsesExiMode ? '최대 V2G 응답지연' : '평균 SOC 상승'}
           </div>
-          <div className="text-xs text-slate-500 mt-1">VAS BatteryData 기준</div>
+          <div
+            className={`text-2xl font-mono font-bold tabular-nums mt-1 ${
+              previewUsesExiMode
+                ? (previewFile?.v2gMaxLatencyMs ?? 0) > 2000
+                  ? 'text-rose-700'
+                  : 'text-emerald-700'
+                : 'text-emerald-700'
+            }`}
+          >
+            {previewUsesExiMode ? (
+              <>
+                {previewFile?.v2gMaxLatencyMs !== null && previewFile?.v2gMaxLatencyMs !== undefined
+                  ? previewFile.v2gMaxLatencyMs.toLocaleString()
+                  : '-'}
+                <span className="text-xs font-normal text-slate-400 ml-1">ms</span>
+              </>
+            ) : (
+              <>
+                {dataset.avgSocDelta !== null ? `+${dataset.avgSocDelta.toFixed(1)}` : '-'}
+                <span className="text-xs font-normal text-slate-400 ml-1">%</span>
+              </>
+            )}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            {previewUsesExiMode ? 'ISO 15118-21 상한 2,000ms' : 'VAS BatteryData 기준'}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -181,7 +249,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="flex items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                파일별 충전량(kWh) 및 ΔSOC(%) 비교
+                {isExiComparisonMode
+                  ? '파일별 실제 충전 시간(분) 및 최대 V2G 응답지연(ms)'
+                  : '파일별 충전량(kWh) 및 ΔSOC(%) 비교'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 막대 클릭 시 해당 파일의 상세 충전 프로필을 미리봅니다.
@@ -214,13 +284,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
                 />
                 <YAxis
-                  yAxisId="kwh"
+                  yAxisId="left"
                   tick={{ fontSize: 10, fill: '#0284C7', fontFamily: 'JetBrains Mono' }}
                 />
                 <YAxis
-                  yAxisId="soc"
+                  yAxisId="right"
                   orientation="right"
-                  tick={{ fontSize: 10, fill: '#059669', fontFamily: 'JetBrains Mono' }}
+                  tick={{ fontSize: 10, fill: isExiComparisonMode ? '#DC2626' : '#059669', fontFamily: 'JetBrains Mono' }}
                 />
                 <Tooltip
                   contentStyle={{
@@ -231,20 +301,20 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   }}
                 />
                 <Bar
-                  yAxisId="kwh"
-                  dataKey="energyKwh"
-                  name="충전량 (kWh)"
+                  yAxisId="left"
+                  dataKey={isExiComparisonMode ? 'chargeMin' : 'energyKwh'}
+                  name={isExiComparisonMode ? '실제 충전 (분)' : '충전량 (kWh)'}
                   fill="#0284C7"
                   radius={[3, 3, 0, 0]}
                   barSize={28}
                   cursor="pointer"
                 />
                 <Line
-                  yAxisId="soc"
+                  yAxisId="right"
                   type="monotone"
-                  dataKey="socDelta"
-                  name="ΔSOC (%)"
-                  stroke="#059669"
+                  dataKey={isExiComparisonMode ? 'v2gMaxLatencyMs' : 'socDelta'}
+                  name={isExiComparisonMode ? '최대 V2G 지연 (ms)' : 'ΔSOC (%)'}
+                  stroke={isExiComparisonMode ? '#DC2626' : '#059669'}
                   strokeWidth={2.2}
                   dot={{ r: 3.5 }}
                 />
@@ -258,13 +328,20 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="flex items-center justify-between gap-2 mb-4">
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 truncate">
-                충전 프로필 미리보기 — {previewFile?.fileName ?? '-'}
+                {previewUsesExiMode ? 'CP 파일럿 · V2G 지연 미리보기' : '충전 프로필 미리보기'} —{' '}
+                {previewFile?.fileName ?? '-'}
               </h2>
-              <p className="text-xs font-mono tabular-nums text-slate-500 mt-0.5">
+              <p className="text-xs font-mono tabular-nums text-slate-500 mt-0.5 truncate">
                 {previewFile
-                  ? `SOC ${previewFile.socStart ?? '-'}% → ${previewFile.socEnd ?? '-'}% · 평균 ${
-                      previewFile.voltageAvg ?? '-'
-                    }V / ${previewFile.currentAvg ?? '-'}A`
+                  ? previewUsesExiMode
+                    ? `EXI ${(previewFile.exiDecodedCount ?? 0).toLocaleString()}건 · SLAC ${
+                        previewFile.slacAvgAttenDb ?? '-'
+                      }dB · 최대지연 ${previewFile.v2gMaxLatencyMs ?? '-'}ms · EVSE ${
+                        previewFile.voltageAvg ?? '-'
+                      }V`
+                    : `SOC ${previewFile.socStart ?? '-'}% → ${previewFile.socEnd ?? '-'}% · 평균 ${
+                        previewFile.voltageAvg ?? '-'
+                      }V / ${previewFile.currentAvg ?? '-'}A`
                   : '데이터 없음'}
               </p>
             </div>
@@ -294,50 +371,101 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
                     minTickGap={40}
                   />
-                  <YAxis
-                    yAxisId="soc"
-                    domain={[0, 100]}
-                    tick={{ fontSize: 10, fill: '#0284C7', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <YAxis
-                    yAxisId="curr"
-                    orientation="right"
-                    domain={['auto', 'auto']}
-                    tick={{ fontSize: 10, fill: '#059669', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <Tooltip
-                    labelFormatter={(v) => previewFile.chartSeries[Number(v)]?.fullTimeStr ?? ''}
-                    contentStyle={{
-                      fontSize: '12px',
-                      fontFamily: 'JetBrains Mono, Noto Sans KR',
-                      borderColor: '#CBD5E1',
-                      borderRadius: '6px',
-                    }}
-                  />
-                  <Area
-                    yAxisId="soc"
-                    type="monotone"
-                    dataKey="soc"
-                    name="SOC (%)"
-                    stroke="#0284C7"
-                    fill="#0284C7"
-                    fillOpacity={0.1}
-                    strokeWidth={2}
-                    dot={false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="curr"
-                    type="monotone"
-                    dataKey="current"
-                    name="전류 (A)"
-                    stroke="#059669"
-                    strokeWidth={1.8}
-                    dot={false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
+                  {previewUsesExiMode ? (
+                    <>
+                      <YAxis
+                        yAxisId="cp"
+                        domain={[0, 14]}
+                        tick={{ fontSize: 10, fill: '#0284C7', fontFamily: 'JetBrains Mono' }}
+                      />
+                      <YAxis
+                        yAxisId="lat"
+                        orientation="right"
+                        domain={[0, 'auto']}
+                        tick={{ fontSize: 10, fill: '#DC2626', fontFamily: 'JetBrains Mono' }}
+                      />
+                      <Tooltip
+                        labelFormatter={(v) => previewFile.chartSeries[Number(v)]?.fullTimeStr ?? ''}
+                        contentStyle={{
+                          fontSize: '12px',
+                          fontFamily: 'JetBrains Mono, Noto Sans KR',
+                          borderColor: '#CBD5E1',
+                          borderRadius: '6px',
+                        }}
+                      />
+                      <Area
+                        yAxisId="cp"
+                        type="stepAfter"
+                        dataKey="cpVoltage"
+                        name="CP 전압 (V)"
+                        stroke="#0284C7"
+                        fill="#0284C7"
+                        fillOpacity={0.09}
+                        strokeWidth={2}
+                        dot={false}
+                        connectNulls
+                        isAnimationActive={false}
+                      />
+                      <Line
+                        yAxisId="lat"
+                        type="monotone"
+                        dataKey="v2gLatencyMs"
+                        name="V2G 응답지연 (ms)"
+                        stroke="#DC2626"
+                        strokeWidth={1.6}
+                        dot={false}
+                        connectNulls
+                        isAnimationActive={false}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <YAxis
+                        yAxisId="soc"
+                        domain={[0, 100]}
+                        tick={{ fontSize: 10, fill: '#0284C7', fontFamily: 'JetBrains Mono' }}
+                      />
+                      <YAxis
+                        yAxisId="curr"
+                        orientation="right"
+                        domain={['auto', 'auto']}
+                        tick={{ fontSize: 10, fill: '#059669', fontFamily: 'JetBrains Mono' }}
+                      />
+                      <Tooltip
+                        labelFormatter={(v) => previewFile.chartSeries[Number(v)]?.fullTimeStr ?? ''}
+                        contentStyle={{
+                          fontSize: '12px',
+                          fontFamily: 'JetBrains Mono, Noto Sans KR',
+                          borderColor: '#CBD5E1',
+                          borderRadius: '6px',
+                        }}
+                      />
+                      <Area
+                        yAxisId="soc"
+                        type="monotone"
+                        dataKey="soc"
+                        name="SOC (%)"
+                        stroke="#0284C7"
+                        fill="#0284C7"
+                        fillOpacity={0.1}
+                        strokeWidth={2}
+                        dot={false}
+                        connectNulls
+                        isAnimationActive={false}
+                      />
+                      <Line
+                        yAxisId="curr"
+                        type="monotone"
+                        dataKey="current"
+                        name="전류 (A)"
+                        stroke="#059669"
+                        strokeWidth={1.8}
+                        dot={false}
+                        connectNulls
+                        isAnimationActive={false}
+                      />
+                    </>
+                  )}
                 </ComposedChart>
               </ResponsiveContainer>
             ) : (
@@ -348,6 +476,85 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* ISO 15118-21:2025 SECC Conformance Verification Matrix */}
+      {conformanceSummary.checks.length > 0 && previewFile && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                ISO 15118-21:2025 SECC 표준 적합성 검증 — {previewFile.fileName}
+              </h2>
+              <p className="text-xs font-mono text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                {previewFile.evseId && <span>EVSEID: {previewFile.evseId}</span>}
+                {previewFile.evccId && <span>EVCCID: {previewFile.evccId}</span>}
+                {previewFile.sessionId && <span>SessionID: {previewFile.sessionId}</span>}
+                {previewFile.evParamsSummary && <span>EV: {previewFile.evParamsSummary}</span>}
+              </p>
+            </div>
+            <div className="text-xs font-mono tabular-nums flex items-center gap-3">
+              <span className="text-emerald-700 font-semibold">✔ PASS {conformanceSummary.pass}</span>
+              <span className="text-amber-700 font-semibold">▲ WARN {conformanceSummary.warn}</span>
+              <span className="text-rose-700 font-semibold">✖ FAIL {conformanceSummary.fail}</span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
+                  <th className="py-2.5 px-4 whitespace-nowrap">판정</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">표준 조항 / 그룹</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">검증 항목</th>
+                  <th className="py-2.5 px-3">실측 결과</th>
+                  <th className="py-2.5 px-4 whitespace-nowrap">표준 기준</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {conformanceSummary.checks.map((chk) => (
+                  <tr key={chk.id} className="hover:bg-slate-50/60">
+                    <td className="py-2.5 px-4 whitespace-nowrap font-mono font-semibold">
+                      <span
+                        className={
+                          chk.verdict === 'FAIL'
+                            ? 'text-rose-700'
+                            : chk.verdict === 'WARN'
+                              ? 'text-amber-700'
+                              : chk.verdict === 'PASS'
+                                ? 'text-emerald-700'
+                                : 'text-sky-700'
+                        }
+                      >
+                        {chk.verdict === 'FAIL'
+                          ? '✖ FAIL'
+                          : chk.verdict === 'WARN'
+                            ? '▲ WARN'
+                            : chk.verdict === 'PASS'
+                              ? '✔ PASS'
+                              : '● INFO'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                      <div className="text-slate-800 font-medium">{chk.clause}</div>
+                      <div className="text-slate-400 text-[11px]">{chk.standardRef}</div>
+                    </td>
+                    <td className="py-2.5 px-3 font-medium text-slate-900 whitespace-nowrap">
+                      {chk.name}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-800">
+                      <div>{chk.measured}</div>
+                      <div className="font-sans text-[11px] text-slate-500 mt-0.5">{chk.detail}</div>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">
+                      {chk.threshold}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Priority Anomalies Summary Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
