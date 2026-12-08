@@ -1,0 +1,6 @@
+{
+  "name": "EVSIS SECC 로그 분석기",
+  "description": "EVSIS SECC v0.0.12 (AC 완속 ISO 15118-2 + VAS BatteryData) 현장 로그 및 에러 파일을 비동기 파싱하여 데이터프레임 변환, 충전 프로필 시각화, 이상 징후 원인 분석, 엑셀/PDF 리포트 생성을 지원하는 진단 대시보드입니다.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

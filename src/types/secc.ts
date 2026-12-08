@@ -1,0 +1,165 @@
+export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG' | 'FATAL';
+
+export type FileKind = 'log' | 'error' | 'other';
+
+export type HealthStatus = 'normal' | 'warning' | 'critical';
+
+export type AnomalySeverity = 'critical' | 'warning' | 'info';
+
+export type AnomalyCategory =
+  | 'protocol'
+  | 'vas'
+  | 'electrical'
+  | 'hardware'
+  | 'error_file';
+
+export interface SeccLogRow {
+  id: number;
+  fileId: string;
+  fileName: string;
+  fileKind: FileKind;
+  lineNumber: number;
+  timestampMs: number;
+  timestampStr: string;
+  level: LogLevel;
+  module: string;
+  cpState: string | null;
+  v2gState: string | null;
+  responseCode: string | null;
+  soc: number | null;
+  soh: number | null;
+  voltage: number | null;
+  current: number | null;
+  powerKw: number | null;
+  energyKwh: number | null;
+  batteryTemp: number | null;
+  cellMaxV: number | null;
+  cellMinV: number | null;
+  pwmDuty: number | null;
+  evccId: string | null;
+  vasActive: boolean;
+  errorCode: string | null;
+  message: string;
+}
+
+export interface TelemetryPoint {
+  timestampMs: number;
+  timeLabel: string;
+  fullTimeStr: string;
+  soc: number | null;
+  soh: number | null;
+  voltage: number | null;
+  current: number | null;
+  powerKw: number | null;
+  energyKwh: number | null;
+  batteryTemp: number | null;
+  cellMaxV: number | null;
+  cellMinV: number | null;
+  cpState: string | null;
+  v2gState: string | null;
+  isCharging: boolean;
+  hasAnomaly: boolean;
+  anomalyLabel?: string;
+}
+
+export interface SeccAnomaly {
+  id: string;
+  fileId: string;
+  fileName: string;
+  fileKind: FileKind;
+  severity: AnomalySeverity;
+  category: AnomalyCategory;
+  code: string;
+  title: string;
+  timestampMs: number;
+  timestampStr: string;
+  lineNumber: number;
+  metricEvidence: string;
+  rawSnippet: string;
+  rootCause: string;
+  recommendation: string;
+}
+
+export interface FileSummaryReport {
+  fileId: string;
+  fileName: string;
+  relativePath: string;
+  fileKind: FileKind;
+  fileSizeBytes: number;
+  firmwareVersion: string;
+  evccId: string | null;
+  totalLines: number;
+  parsedRows: number;
+  errorLineCount: number;
+  warnLineCount: number;
+  logStartMs: number | null;
+  logEndMs: number | null;
+  logStartStr: string;
+  logEndStr: string;
+  logDurationSec: number;
+  chargeStartMs: number | null;
+  chargeEndMs: number | null;
+  chargeStartStr: string;
+  chargeEndStr: string;
+  chargeDurationSec: number;
+  socStart: number | null;
+  socEnd: number | null;
+  socDelta: number | null;
+  sohAvg: number | null;
+  battTempMin: number | null;
+  battTempMax: number | null;
+  voltageMin: number | null;
+  voltageAvg: number | null;
+  voltageMax: number | null;
+  currentMin: number | null;
+  currentAvg: number | null;
+  currentMax: number | null;
+  powerAvgKw: number | null;
+  powerPeakKw: number | null;
+  energyKwh: number | null;
+  vasPacketCount: number;
+  vasReceptionRatePct: number | null;
+  v2gStagesReached: string[];
+  cpTransitions: string[];
+  anomalyCount: number;
+  criticalCount: number;
+  warningCount: number;
+  healthStatus: HealthStatus;
+  chartSeries: TelemetryPoint[];
+}
+
+export interface AnalysisDataset {
+  folderName: string;
+  analyzedAt: string;
+  processingTimeMs: number;
+  totalFiles: number;
+  logFileCount: number;
+  errorFileCount: number;
+  totalBytes: number;
+  totalLines: number;
+  totalChargingDurationSec: number;
+  totalEnergyKwh: number;
+  avgSocDelta: number | null;
+  files: FileSummaryReport[];
+  rows: SeccLogRow[];
+  anomalies: SeccAnomaly[];
+  rowsTruncated: boolean;
+}
+
+export interface WorkerProgress {
+  phase: 'reading' | 'analyzing' | 'downsampling' | 'complete';
+  filesDone: number;
+  totalFiles: number;
+  bytesProcessed: number;
+  totalBytes: number;
+  linesParsed: number;
+  currentFileName: string;
+  elapsedMs: number;
+}
+
+export type ActiveView =
+  | 'overview'
+  | 'profile'
+  | 'anomalies'
+  | 'dataframe'
+  | 'reports';
