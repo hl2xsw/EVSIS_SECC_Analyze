@@ -15,6 +15,7 @@ import {
 } from 'recharts';
 import { FileSummaryReport, SeccAnomaly, TelemetryPoint } from '../types/secc';
 import { formatDuration } from '../utils/seccParser';
+import { DetailedMetricInspector } from './DetailedMetricInspector';
 
 interface ChargingProfileChartsProps {
   files: FileSummaryReport[];
@@ -568,6 +569,9 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dedicated Tabbed Single-Channel Detailed Waveform Inspector (Current / Voltage / SOC / Power / Temp) */}
+      {channelStats.hasNumeric && <DetailedMetricInspector file={activeFile} />}
 
       {/* Secondary Split Telemetry Panels */}
       {channelStats.hasNumeric && (

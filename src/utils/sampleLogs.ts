@@ -54,6 +54,11 @@ export function generateSampleSeccFolder(): {
       : min < 2
         ? 16.0 + min * 7.5
         : 31.3 + Math.cos(min * 0.11) * 0.4;
+    const targetCurrent = isTaper
+      ? Math.max(8.5, 31.4 - (soc1 - 78) * 3.8)
+      : min < 2
+        ? 16.0 + min * 7.5
+        : 32.0;
     const powerKw = (voltage * current) / 1000;
     kwh1 += powerKw / 60;
     soc1 = Math.min(82.4, soc1 + (powerKw / 77.4) * (100 / 60) * 0.94);
@@ -65,7 +70,7 @@ export function generateSampleSeccFolder(): {
       59500,
       'INFO',
       'V2G',
-      `ChargingStatusRes ResponseCode=OK CP_STATE=C voltage=${voltage.toFixed(1)}V current=${current.toFixed(1)}A power=${powerKw.toFixed(2)}kW energy=${kwh1.toFixed(3)}kWh`,
+      `ChargingStatusRes ResponseCode=OK CP_STATE=C voltage=${voltage.toFixed(1)}V TargetCurrent=${targetCurrent.toFixed(1)}A current=${current.toFixed(1)}A power=${powerKw.toFixed(2)}kW energy=${kwh1.toFixed(3)}kWh`,
     );
     push1(
       500,
@@ -133,11 +138,12 @@ export function generateSampleSeccFolder(): {
       );
     }
 
+    const targetCurr2 = isDerating ? 15.0 : 32.0;
     push2(
       59200,
       'INFO',
       'V2G',
-      `ChargingStatusRes ResponseCode=OK CP_STATE=C voltage=${voltage.toFixed(1)}V current=${current.toFixed(1)}A power=${powerKw.toFixed(2)}kW energy=${kwh2.toFixed(3)}kWh`,
+      `ChargingStatusRes ResponseCode=OK CP_STATE=C voltage=${voltage.toFixed(1)}V TargetCurrent=${targetCurr2.toFixed(1)}A current=${current.toFixed(1)}A power=${powerKw.toFixed(2)}kW energy=${kwh2.toFixed(3)}kWh`,
     );
 
     if (isVasGap) {

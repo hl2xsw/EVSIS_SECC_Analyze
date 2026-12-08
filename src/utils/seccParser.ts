@@ -154,11 +154,15 @@ const RE_SOH =
 
 const RE_VOLTAGE =
   /(?:"?(?:ac_?volt(?:age)?|evse_?(?:present_?)?volt(?:age)?|present_?volt(?:age)?|line_?volt(?:age)?|meter_?volt(?:age)?|rms_?volt(?:age)?|pack_?volt(?:age)?|bat(?:t(?:ery)?)?_?volt(?:age)?|dc_?volt(?:age)?|v_?rms|v_?l1|u_?l1|u1|l1_?v|v_?pack|v_?batt|volt(?:age)?|volt_?[a-z0-9]*|전압)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,5}(?:\.\d+)?)\s*(?:mV|V)?/i;
+const RE_TARGET_VOLTAGE =
+  /(?:"?(?:ev_?target_?volt(?:age)?|target_?volt(?:age)?|req(?:uest)?_?volt(?:age)?|set_?volt(?:age)?|evse_?max_?volt(?:age)?|목표전압|요청전압)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(\d{1,5}(?:\.\d+)?)\s*(?:mV|V)?/i;
 const RE_VOLTAGE_SHORT = /\bV\s*[:=]\s*(\d{2,4}(?:\.\d+)?)\s*(?:mV|V)?\b/;
 const RE_VOLTAGE_UNIT = /\b(\d{2,3}(?:\.\d{1,2})?)\s*V(?:rms|ac|dc)?\b/;
 
 const RE_CURRENT =
   /(?:"?(?:ac_?curr(?:ent)?|evse_?(?:present_?)?curr(?:ent)?|present_?curr(?:ent)?|charging_?curr(?:ent)?|chg_?curr(?:ent)?|line_?curr(?:ent)?|meter_?curr(?:ent)?|rms_?curr(?:ent)?|pack_?curr(?:ent)?|bat(?:t(?:ery)?)?_?curr(?:ent)?|dc_?curr(?:ent)?|i_?rms|i_?l1|i1|l1_?i|i_?pack|i_?batt|curr(?:ent)?|curr_?[a-z0-9]*|전류)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(-?\d{1,4}(?:\.\d+)?)\s*(?:mA|A)?/i;
+const RE_TARGET_CURRENT =
+  /(?:"?(?:ev_?target_?curr(?:ent)?|target_?curr(?:ent)?|req(?:uest)?_?curr(?:ent)?|set_?curr(?:ent)?|ac_?evse_?max_?curr(?:ent)?|evse_?max_?curr(?:ent)?|max_?curr(?:ent)?|limit_?curr(?:ent)?|요청전류|목표전류|제한전류)"?(?:\s*[\[(][^\]\)]*[\])])?\s*(?:[:=]|>)\s*)(-?\d{1,4}(?:\.\d+)?)\s*(?:mA|A)?/i;
 const RE_CURRENT_SHORT = /\bI\s*[:=]\s*(-?\d{1,3}(?:\.\d+)?)\s*(?:mA|A)?\b/;
 const RE_CURRENT_UNIT = /\b(\d{1,3}(?:\.\d{1,2})?)\s*A(?:rms|ac|dc)?\b/;
 
@@ -433,6 +437,22 @@ export function parseSeccLine(
     batteryTemp !== null ||
     cellMaxV !== null;
 
+  let targetVoltage: number | null = null;
+  const tvMatch = RE_TARGET_VOLTAGE.exec(trimmed);
+  if (tvMatch) {
+    let tv = Number(tvMatch[1]);
+    if (/mV/i.test(tvMatch[0]) && tv > 1000) tv = tv / 1000;
+    if (tv >= 0 && tv <= 1200) targetVoltage = Number(tv.toFixed(2));
+  }
+
+  let targetCurrent: number | null = null;
+  const tcMatch = RE_TARGET_CURRENT.exec(trimmed);
+  if (tcMatch) {
+    let tc = Number(tcMatch[1]);
+    if (/mA/i.test(tcMatch[0]) && Math.abs(tc) > 200) tc = tc / 1000;
+    if (tc >= -500 && tc <= 500) targetCurrent = Number(tc.toFixed(2));
+  }
+
   const row: SeccLogRow = {
     id: rowId,
     fileId,
@@ -449,7 +469,9 @@ export function parseSeccLine(
     soc,
     soh,
     voltage,
+    targetVoltage,
     current,
+    targetCurrent,
     powerKw,
     energyKwh,
     batteryTemp,
@@ -630,7 +652,9 @@ export function summarizeAndDiagnoseFile(
   let lastSocChangeTs = 0;
   let lastVasTs = 0;
   let lastVoltage: number | null = null;
+  let lastTargetVoltage: number | null = null;
   let lastCurrent: number | null = null;
+  let lastTargetCurrent: number | null = null;
   let lastPowerKw: number | null = null;
   let lastEnergyKwh: number | null = null;
   let lastSoh: number | null = null;
@@ -759,6 +783,13 @@ export function summarizeAndDiagnoseFile(
           '피크 부하 시간대 계통 전압 강하율 및 충전기 입력 단자대 발열 상태를 측정하십시오.',
         );
       }
+    }
+
+    if (r.targetVoltage !== null) {
+      lastTargetVoltage = r.targetVoltage;
+    }
+    if (r.targetCurrent !== null) {
+      lastTargetCurrent = r.targetCurrent;
     }
 
     if (r.current !== null) {
@@ -1072,7 +1103,9 @@ export function summarizeAndDiagnoseFile(
         soc: r.soc ?? lastSoc,
         soh: r.soh ?? lastSoh,
         voltage: r.voltage ?? lastVoltage,
+        targetVoltage: r.targetVoltage ?? lastTargetVoltage,
         current: r.current ?? lastCurrent,
+        targetCurrent: r.targetCurrent ?? lastTargetCurrent,
         powerKw: finalPower,
         powerScaled: finalPower !== null ? Number((finalPower * 10).toFixed(2)) : null,
         energyKwh: r.energyKwh ?? lastEnergyKwh ?? Number(integratedEnergyKwh.toFixed(3)),
@@ -1102,7 +1135,9 @@ export function summarizeAndDiagnoseFile(
         soc: null,
         soh: null,
         voltage: null,
+        targetVoltage: null,
         current: null,
+        targetCurrent: null,
         powerKw: null,
         powerScaled: null,
         energyKwh: null,

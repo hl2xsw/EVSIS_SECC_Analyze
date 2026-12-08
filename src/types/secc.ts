@@ -29,7 +29,9 @@ export interface SeccLogRow {
   soc: number | null;
   soh: number | null;
   voltage: number | null;
+  targetVoltage: number | null;
   current: number | null;
+  targetCurrent: number | null;
   powerKw: number | null;
   energyKwh: number | null;
   batteryTemp: number | null;
@@ -50,7 +52,9 @@ export interface TelemetryPoint {
   soc: number | null;
   soh: number | null;
   voltage: number | null;
+  targetVoltage: number | null;
   current: number | null;
+  targetCurrent: number | null;
   powerKw: number | null;
   powerScaled: number | null;
   energyKwh: number | null;

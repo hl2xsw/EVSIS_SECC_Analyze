@@ -279,7 +279,7 @@ export default function App() {
           />
         </main>
       ) : (
-        <div className="flex-1 flex flex-col lg:flex-row min-h-[calc(100vh-3.5rem)]">
+        <div className="flex-1 flex flex-col lg:flex-row lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
           <FileSidebar
             dataset={dataset}
             selectedFileId={selectedFileId}
@@ -293,7 +293,7 @@ export default function App() {
             }}
           />
 
-          <main className="flex-1 min-w-0 p-6 overflow-y-auto">
+          <main className="flex-1 min-w-0 p-6 lg:h-full lg:overflow-y-auto overscroll-contain">
             <div className="max-w-[1360px] mx-auto">
               {activeView === 'overview' && (
                 <OverviewDashboard
