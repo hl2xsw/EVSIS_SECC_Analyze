@@ -158,6 +158,25 @@ export async function processLogFilesBatch(
       }
     }
 
+    // Backfill leading header/banner lines that lacked a timestamp so file.lastModified doesn't skew log duration
+    if (fileRows.length > 1) {
+      let firstRealIdx = -1;
+      for (let k = 0; k < Math.min(fileRows.length, 20); k++) {
+        if (fileRows[k].timestampMs !== fallbackDateMs) {
+          firstRealIdx = k;
+          break;
+        }
+      }
+      if (firstRealIdx > 0) {
+        const anchorMs = fileRows[firstRealIdx].timestampMs;
+        const anchorStr = fileRows[firstRealIdx].timestampStr;
+        for (let k = 0; k < firstRealIdx; k++) {
+          fileRows[k].timestampMs = anchorMs;
+          fileRows[k].timestampStr = anchorStr;
+        }
+      }
+    }
+
     emitProgress('analyzing', fileIdx, file.name, true);
     if (shouldYield) {
       await new Promise((resolve) => setTimeout(resolve, 0));

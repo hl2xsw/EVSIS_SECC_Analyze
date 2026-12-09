@@ -86,6 +86,15 @@ const CustomTooltip = ({
               : '-'}
         </span>
 
+        {pt.current !== null && pt.targetCurrent !== null && (
+          <>
+            <span className="text-slate-500">요청 전류 (Target)</span>
+            <span className="text-right font-semibold text-rose-700">
+              {pt.targetCurrent.toFixed(1)} A
+            </span>
+          </>
+        )}
+
         {pt.powerKw !== null && (
           <>
             <span className="text-slate-500">전력</span>
@@ -291,10 +300,13 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
       ? [Math.min(190, voltDomain[0]), Math.max(250, voltDomain[1])]
       : voltDomain;
 
+    const isDcHighPower = (activeFile?.powerPeakKw ?? 0) > 20;
     const leftCandidates: Array<number | null> = [];
     if (channels.soc) leftCandidates.push(...series.map((p) => p.soc));
     if (channels.current) leftCandidates.push(...currents);
-    if (channels.powerKw) leftCandidates.push(...series.map((p) => p.powerScaled));
+    if (channels.powerKw) {
+      leftCandidates.push(...series.map((p) => (isDcHighPower ? p.powerKw : p.powerScaled)));
+    }
     if (channels.batteryTemp) leftCandidates.push(...temps);
     if (channels.cpVoltage) leftCandidates.push(...series.map((p) => p.cpVoltage));
 
@@ -319,11 +331,19 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
       voltDomain: adjustedVoltDomain,
       latDomain: adjustedLatDomain,
       isSinglePhaseAc,
+      isDcHighPower,
       currDomain: [Math.min(0, currDomain[0]), Math.max(10, currDomain[1])] as [number, number],
       pwrDomain: [0, Math.max(2, pwrDomain[1])] as [number, number],
       tempDomain: [Math.min(0, tempDomain[0]), Math.max(50, tempDomain[1])] as [number, number],
     };
-  }, [series, channels, channelStats.voltage, channelStats.latency, channelStats.isExiProtocolMode]);
+  }, [
+    series,
+    channels,
+    channelStats.voltage,
+    channelStats.latency,
+    channelStats.isExiProtocolMode,
+    activeFile?.powerPeakKw,
+  ]);
 
   const chargeWindowRange = useMemo(() => {
     if (series.length === 0) return null;
@@ -700,8 +720,8 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                   <Line
                     yAxisId="left"
                     type="monotone"
-                    dataKey="powerScaled"
-                    name="전력 (kW × 10)"
+                    dataKey={domains.isDcHighPower ? 'powerKw' : 'powerScaled'}
+                    name={domains.isDcHighPower ? '전력 (kW)' : '전력 (kW × 10)'}
                     stroke="#D97706"
                     strokeWidth={1.7}
                     strokeDasharray="5 3"

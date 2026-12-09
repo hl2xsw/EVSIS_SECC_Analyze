@@ -1,10 +1,10 @@
 /**
- * Lightweight, high-throughput ISO 15118-2 EXI + SDP + SLAC binary frame decoder
- * for EVSIS SECC v0.0.12 raw hex logs (when `.v2g_parse(0)` is enabled).
+ * Lightweight, high-throughput ISO 15118-2 & DIN SPEC 70121 EXI + SDP + SLAC binary frame decoder
+ * for EVSIS SECC raw hex logs (when `.v2g_parse(0)` is enabled).
  */
 
 export interface DecodedExiFrame {
-  protocol: 'ISO1' | 'SDP' | 'APP' | 'SLAC';
+  protocol: 'ISO1' | 'DIN' | 'SDP' | 'APP' | 'SLAC';
   messageName: string;
   direction?: 'RX' | 'TX';
   sessionId?: string;
@@ -16,14 +16,25 @@ export interface DecodedExiFrame {
   chargingSession?: 'Terminate' | 'Pause';
   evseNotification?: 'None' | 'StopCharging' | 'ReNegotiation';
   rcd?: boolean;
-  // Decoded ISO 15118-2 PhysicalValues
+  // Decoded ISO 15118-2 / DIN 70121 PhysicalValues & DC Telemetry
+  soc?: number;
+  evErrorCode?: number;
+  evErrorName?: string;
+  evseStatusCode?: string;
+  evTargetVoltage?: number;
+  evTargetCurrent?: number;
+  evsePresentVoltage?: number;
+  evsePresentCurrent?: number;
   evseNominalVoltage?: number;
+  evseMaxVoltage?: number;
   evseMaxCurrent?: number;
+  evseMaxPowerKw?: number;
   evMaxVoltage?: number;
   evMaxCurrent?: number;
   evMinCurrent?: number;
   eAmountKwh?: number;
   pMaxKw?: number;
+  remainingTimeToFullSec?: number;
   // VAS Service details
   vasServiceId?: number;
   vasServiceName?: string;
@@ -77,6 +88,77 @@ const BODY_ELEMENTS = [
   'WeldingDetectionReq',
   'WeldingDetectionRes',
 ] as const;
+
+// DIN SPEC 70121:2014 EXI BodyElement substitution group order (OpenV2G dinEXIDatatypes)
+const DIN_BODY_ELEMENTS = [
+  'BodyElement',
+  'CableCheckReq',
+  'CableCheckRes',
+  'CertificateInstallationReq',
+  'CertificateInstallationRes',
+  'CertificateUpdateReq',
+  'CertificateUpdateRes',
+  'ChargeParameterDiscoveryReq',
+  'ChargeParameterDiscoveryRes',
+  'ChargingStatusReq',
+  'ChargingStatusRes',
+  'ContractAuthenticationReq',
+  'ContractAuthenticationRes',
+  'CurrentDemandReq',
+  'CurrentDemandRes',
+  'MeteringReceiptReq',
+  'MeteringReceiptRes',
+  'PaymentDetailsReq',
+  'PaymentDetailsRes',
+  'PowerDeliveryReq',
+  'PowerDeliveryRes',
+  'PreChargeReq',
+  'PreChargeRes',
+  'ServiceDetailReq',
+  'ServiceDetailRes',
+  'ServiceDiscoveryReq',
+  'ServiceDiscoveryRes',
+  'ServicePaymentSelectionReq',
+  'ServicePaymentSelectionRes',
+  'SessionSetupReq',
+  'SessionSetupRes',
+  'SessionStopReq',
+  'SessionStopRes',
+  'WeldingDetectionReq',
+  'WeldingDetectionRes',
+] as const;
+
+const DIN_DC_EV_ERROR_CODES = [
+  'NO_ERROR',
+  'FAILED_RESSTemperatureInhibit',
+  'FAILED_EVShiftPosition',
+  'FAILED_ChargerConnectorLockFault',
+  'FAILED_EVRESSMalfunction',
+  'FAILED_ChargingCurrentdifferential',
+  'FAILED_ChargingVoltageOutOfRange',
+  'Reserved_A',
+  'Reserved_B',
+  'Reserved_C',
+  'FAILED_ChargingSystemIncompatibility',
+  'NoData',
+] as const;
+
+const DIN_DC_EVSE_STATUS_CODES = [
+  'EVSE_NotReady',
+  'EVSE_Ready',
+  'EVSE_Shutdown',
+  'EVSE_UtilityInterruptEvent',
+  'EVSE_IsolationMonitoringActive',
+  'EVSE_EmergencyShutdown',
+  'EVSE_Malfunction',
+  'Reserved_8',
+  'Reserved_9',
+  'Reserved_A',
+  'Reserved_B',
+  'Reserved_C',
+] as const;
+
+const DIN_UNIT_SYMBOLS = ['h', 'm', 's', 'A', 'Ah', 'V', 'VA', 'W', 'W_s', 'Wh'] as const;
 
 const RESP_CODES = [
   'OK',
@@ -572,11 +654,555 @@ function decodeIso1ExiHex(hex: string): DecodedExiFrame | null {
   return frame;
 }
 
+interface DinPhysicalValue {
+  mult: number;
+  unit: string | null;
+  raw: number;
+  scaled: number;
+}
+
 /**
- * Decodes `[ISO1?<hex>]`, `[SDP?<hex>]`, `[APP?<hex>]` frames embedded in EVSIS SECC log lines.
+ * Reads an OpenV2G DIN SPEC 70121 PhysicalValueType from a non-strict EXI stream
+ * (after SE(element) has been consumed).
+ */
+function readDinPhysicalValue(br: HexBitReader): DinPhysicalValue | null {
+  if (br.remainingBits < 16) return null;
+  if (br.readBits(1) !== 0) return null; // SE(Multiplier)
+  if (br.readBits(1) !== 0) return null; // CH(Multiplier)
+  const mult = br.readBits(3) - 3;
+  if (br.readBits(1) !== 0) return null; // EE(Multiplier)
+
+  const nextProd = br.readBits(2); // 0=SE(Unit), 1=SE(Value)
+  let unit: string | null = null;
+  if (nextProd === 0) {
+    if (br.readBits(1) !== 0) return null; // CH(Unit)
+    const uIdx = br.readBits(4);
+    unit = DIN_UNIT_SYMBOLS[uIdx] ?? null;
+    if (br.readBits(1) !== 0) return null; // EE(Unit)
+    if (br.readBits(1) !== 0) return null; // SE(Value)
+  } else if (nextProd !== 1) {
+    return null;
+  }
+
+  if (br.readBits(1) !== 0) return null; // CH(Value)
+  const raw = br.readSignedInt();
+  if (br.readBits(1) !== 0) return null; // EE(Value)
+  if (br.readBits(1) !== 0) return null; // EE(PhysicalValueType)
+  return {
+    mult,
+    unit,
+    raw,
+    scaled: Number((raw * Math.pow(10, mult)).toFixed(3)),
+  };
+}
+
+interface DinDcEvStatus {
+  evReady: boolean;
+  evErrorCode: number;
+  evErrorName: string;
+  soc: number;
+}
+
+function readDinDcEvStatus(br: HexBitReader): DinDcEvStatus | null {
+  if (br.remainingBits < 22) return null;
+  br.readBits(1); // SE(EVReady)
+  br.readBits(1); // CH
+  const evReady = br.readBits(1) === 1;
+  br.readBits(1); // EE
+
+  let next = br.readBits(2); // 0=EVCabinConditioning, 1=EVRESSConditioning, 2=EVErrorCode
+  if (next === 0) {
+    br.readBits(1); // CH
+    br.readBits(1); // bool
+    br.readBits(1); // EE
+    next = br.readBits(2); // 0=EVRESSConditioning, 1=EVErrorCode
+    if (next === 0) {
+      br.readBits(1); // CH
+      br.readBits(1); // bool
+      br.readBits(1); // EE
+      br.readBits(1); // SE(EVErrorCode)
+    }
+  } else if (next === 1) {
+    br.readBits(1); // CH
+    br.readBits(1); // bool
+    br.readBits(1); // EE
+    br.readBits(1); // SE(EVErrorCode)
+  }
+
+  br.readBits(1); // CH(EVErrorCode)
+  const evErrorCode = br.readBits(4);
+  br.readBits(1); // EE(EVErrorCode)
+
+  br.readBits(1); // SE(EVRESSSOC)
+  br.readBits(1); // CH(EVRESSSOC)
+  const soc = br.readBits(7); // percentValueType (0..100) => 7-bit EXI unsigned integer
+  br.readBits(1); // EE(EVRESSSOC)
+  br.readBits(1); // EE(DC_EVStatus)
+
+  return {
+    evReady,
+    evErrorCode,
+    evErrorName: DIN_DC_EV_ERROR_CODES[evErrorCode] ?? `EV_ERR_${evErrorCode}`,
+    soc: soc >= 0 && soc <= 100 ? soc : -1,
+  };
+}
+
+interface DinDcEvseStatus {
+  notifMaxDelay: number;
+  evseNotification: 'None' | 'StopCharging' | 'ReNegotiation';
+  isoStatus: number | null;
+  statusCode: number;
+  statusName: string;
+}
+
+function readDinDcEvseStatus(br: HexBitReader): DinDcEvseStatus | null {
+  if (br.remainingBits < 22) return null;
+  br.readBits(1); // SE(NotificationMaxDelay)
+  br.readBits(1); // CH
+  const notifMaxDelay = br.readUInt();
+  br.readBits(1); // EE
+
+  br.readBits(1); // SE(EVSENotification)
+  br.readBits(1); // CH
+  const notifIdx = br.readBits(2);
+  const evseNotification =
+    notifIdx === 1 ? 'StopCharging' : notifIdx === 2 ? 'ReNegotiation' : 'None';
+  br.readBits(1); // EE
+
+  const next = br.readBits(2); // 0=EVSEIsolationStatus, 1=EVSEStatusCode
+  let isoStatus: number | null = null;
+  if (next === 0) {
+    br.readBits(1); // CH
+    isoStatus = br.readBits(2);
+    br.readBits(1); // EE
+    br.readBits(1); // SE(EVSEStatusCode)
+  }
+
+  br.readBits(1); // CH(EVSEStatusCode)
+  const statusCode = br.readBits(4);
+  br.readBits(1); // EE(EVSEStatusCode)
+  br.readBits(1); // EE(DC_EVSEStatus)
+
+  return {
+    notifMaxDelay,
+    evseNotification,
+    isoStatus,
+    statusCode,
+    statusName: DIN_DC_EVSE_STATUS_CODES[statusCode] ?? `EVSE_ST_${statusCode}`,
+  };
+}
+
+/**
+ * Scans DIN 70121 PhysicalValueType bit blocks inside complex messages such as
+ * ChargeParameterDiscoveryReq/Res where nested optional parameters vary by OEM.
+ */
+function scanDinPhysicalValues(bits: string, allowedUnits: Set<string>): ScannedPV[] {
+  const results: ScannedPV[] = [];
+  for (let i = 2; i <= bits.length - 23; i++) {
+    if (
+      bits[i - 2] === '0' &&
+      bits[i - 1] === '0' &&
+      bits[i + 3] === '0' &&
+      bits[i + 4] === '0' &&
+      bits[i + 5] === '0' &&
+      bits[i + 6] === '0' &&
+      bits[i + 11] === '0' &&
+      bits[i + 12] === '0' &&
+      bits[i + 13] === '0'
+    ) {
+      const m = parseInt(bits.slice(i, i + 3), 2) - 3;
+      const u = parseInt(bits.slice(i + 7, i + 11), 2);
+      if (m < -3 || m > 3 || u < 0 || u >= DIN_UNIT_SYMBOLS.length) continue;
+      const unit = DIN_UNIT_SYMBOLS[u];
+      if (!allowedUnits.has(unit)) continue;
+
+      const sign = bits[i + 14] === '1';
+      let pos = i + 15;
+      let val = 0;
+      let shift = 0;
+      let valid = false;
+      while (pos + 8 <= bits.length) {
+        const b = parseInt(bits.slice(pos, pos + 8), 2);
+        pos += 8;
+        val += (b & 0x7f) * Math.pow(2, shift);
+        if ((b & 0x80) === 0) {
+          valid = true;
+          break;
+        }
+        shift += 7;
+        if (shift > 14) break;
+      }
+      if (!valid) continue;
+      const raw = sign ? -(val + 1) : val;
+      if (raw < 0) continue;
+      const scaled = Number((raw * Math.pow(10, m)).toFixed(3));
+      if (unit === 'V' && (scaled < 50 || scaled > 1200)) continue;
+      if (unit === 'A' && (scaled < 1 || scaled > 1000)) continue;
+      if (unit === 'W' && (scaled < 1000 || scaled > 1_000_000)) continue;
+      results.push({ bitOffset: i, unit, mult: m, raw, scaled });
+      i = pos - 1;
+    }
+  }
+  return results;
+}
+
+function decodeDinExiHex(hex: string): DecodedExiFrame | null {
+  if (hex.length < 22) return null;
+  const br = new HexBitReader(hex);
+  const exiHdr = br.readBits(8);
+  if (exiHdr !== 0x80) return null;
+  const docElem = br.readBits(6);
+  if (docElem !== 38) return null; // V2G_Message in DIN 70121 DocContent
+  br.readBits(4); // SE(Header), SE(SessionID), CH
+  const sessLen = br.readUInt();
+  if (sessLen > 16 || br.remainingBits < sessLen * 8 + 10) return null;
+  const sessionId = br.readBytesHex(sessLen);
+  br.readBits(4); // EE(Header) + SE(Body)
+  const bodyChoice = br.readBits(6);
+  const messageName = DIN_BODY_ELEMENTS[bodyChoice];
+  if (!messageName) return null;
+
+  const restBits = br.remainingBinary();
+  const frame: DecodedExiFrame = {
+    protocol: 'DIN',
+    messageName,
+    sessionId,
+    summary: messageName,
+  };
+
+  if (messageName === 'SessionSetupReq') {
+    br.readBits(2);
+    const evccLen = br.readUInt();
+    if (evccLen >= 1 && evccLen <= 8) {
+      frame.evccId = br.readBytesHex(evccLen);
+      frame.summary = `SessionSetupReq (EVCCID=${frame.evccId})`;
+    }
+    return frame;
+  }
+
+  if (messageName === 'SessionSetupRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1); // EE(ResponseCode)
+    if (br.remainingBits >= 10) {
+      br.readBits(2); // SE(EVSEID) + CH
+      const idLen = br.readUInt();
+      if (idLen >= 1 && idLen <= 32) {
+        frame.evseId = br.readBytesHex(idLen);
+      }
+    }
+    frame.summary = `SessionSetupRes (${frame.responseCode}${frame.evseId ? `, EVSEID=${frame.evseId}` : ''})`;
+    return frame;
+  }
+
+  if (
+    messageName === 'ServiceDiscoveryRes' ||
+    messageName === 'ServicePaymentSelectionRes' ||
+    messageName === 'SessionStopRes'
+  ) {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    frame.summary = `${messageName} (${frame.responseCode})`;
+    return frame;
+  }
+
+  if (messageName === 'ContractAuthenticationRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(3);
+    frame.evseProcessing = br.readBits(1) === 1 ? 'Ongoing' : 'Finished';
+    frame.summary = `ContractAuthenticationRes (${frame.responseCode}, ${frame.evseProcessing})`;
+    return frame;
+  }
+
+  if (messageName === 'ChargeParameterDiscoveryReq') {
+    const pvs = scanDinPhysicalValues(restBits, new Set(['V', 'A', 'W']));
+    const vPv = pvs.find((p) => p.unit === 'V');
+    const aPv = pvs.find((p) => p.unit === 'A');
+    const wPv = pvs.find((p) => p.unit === 'W');
+    if (vPv) frame.evMaxVoltage = vPv.scaled;
+    if (aPv) frame.evMaxCurrent = aPv.scaled;
+    if (wPv) frame.pMaxKw = Number((wPv.scaled / 1000).toFixed(1));
+    const parts: string[] = [];
+    if (frame.evMaxVoltage) parts.push(`EVMaxV=${frame.evMaxVoltage}V`);
+    if (frame.evMaxCurrent) parts.push(`EVMaxI=${frame.evMaxCurrent}A`);
+    if (frame.pMaxKw) parts.push(`EVMaxP=${frame.pMaxKw}kW`);
+    frame.summary = `ChargeParameterDiscoveryReq (${parts.join(', ') || 'DIN DC'})`;
+    return frame;
+  }
+
+  if (messageName === 'ChargeParameterDiscoveryRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    frame.evseProcessing = restBits[11] === '1' ? 'Ongoing' : 'Finished';
+    const pvs = scanDinPhysicalValues(restBits, new Set(['V', 'A', 'W']));
+    const vPvs = pvs.filter((p) => p.unit === 'V');
+    const aPvs = pvs.filter((p) => p.unit === 'A');
+    const wPv = pvs.find((p) => p.unit === 'W');
+    if (vPvs.length > 0) frame.evseMaxVoltage = Math.max(...vPvs.map((p) => p.scaled));
+    if (aPvs.length > 0) frame.evseMaxCurrent = Math.max(...aPvs.map((p) => p.scaled));
+    if (wPv) frame.evseMaxPowerKw = Number((wPv.scaled / 1000).toFixed(1));
+    const parts = [frame.responseCode, frame.evseProcessing];
+    if (frame.evseMaxVoltage) parts.push(`MaxV=${frame.evseMaxVoltage}V`);
+    if (frame.evseMaxCurrent) parts.push(`MaxI=${frame.evseMaxCurrent}A`);
+    if (frame.evseMaxPowerKw) parts.push(`MaxP=${frame.evseMaxPowerKw}kW`);
+    frame.summary = `ChargeParameterDiscoveryRes (${parts.join(', ')})`;
+    return frame;
+  }
+
+  if (messageName === 'CableCheckReq') {
+    br.readBits(1); // SE(DC_EVStatus)
+    const st = readDinDcEvStatus(br);
+    if (st) {
+      if (st.soc >= 0) frame.soc = st.soc;
+      frame.evErrorCode = st.evErrorCode;
+      frame.evErrorName = st.evErrorName;
+      frame.summary = `CableCheckReq (SOC=${st.soc}%, EVErr=${st.evErrorName})`;
+    }
+    return frame;
+  }
+
+  if (messageName === 'CableCheckRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1); // EE(ResponseCode)
+    br.readBits(1); // SE(DC_EVSEStatus)
+    const st = readDinDcEvseStatus(br);
+    if (st) {
+      frame.evseStatusCode = st.statusName;
+      frame.evseNotification = st.evseNotification;
+    }
+    if (br.remainingBits >= 3) {
+      br.readBits(2); // SE(EVSEProcessing) + CH
+      frame.evseProcessing = br.readBits(1) === 1 ? 'Ongoing' : 'Finished';
+    }
+    frame.summary = `CableCheckRes (${frame.responseCode}, ${frame.evseProcessing ?? 'Finished'}${
+      frame.evseStatusCode ? `, ${frame.evseStatusCode}` : ''
+    })`;
+    return frame;
+  }
+
+  if (messageName === 'PreChargeReq') {
+    br.readBits(1); // SE(DC_EVStatus)
+    const st = readDinDcEvStatus(br);
+    br.readBits(1); // SE(EVTargetVoltage)
+    const tv = readDinPhysicalValue(br);
+    br.readBits(1); // SE(EVTargetCurrent)
+    const tc = readDinPhysicalValue(br);
+    if (st) {
+      if (st.soc >= 0) frame.soc = st.soc;
+      frame.evErrorCode = st.evErrorCode;
+      frame.evErrorName = st.evErrorName;
+    }
+    if (tv && tv.scaled >= 0 && tv.scaled <= 1200) frame.evTargetVoltage = tv.scaled;
+    if (tc && tc.scaled >= 0 && tc.scaled <= 1000) frame.evTargetCurrent = tc.scaled;
+    frame.summary = `PreChargeReq (TargetV=${frame.evTargetVoltage ?? '-'}V, TargetI=${
+      frame.evTargetCurrent ?? '-'
+    }A, SOC=${frame.soc ?? '-'}%)`;
+    return frame;
+  }
+
+  if (messageName === 'PreChargeRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1); // EE(ResponseCode)
+    br.readBits(1); // SE(DC_EVSEStatus)
+    const st = readDinDcEvseStatus(br);
+    if (st) {
+      frame.evseStatusCode = st.statusName;
+      frame.evseNotification = st.evseNotification;
+    }
+    br.readBits(1); // SE(EVSEPresentVoltage)
+    const pv = readDinPhysicalValue(br);
+    if (pv && pv.scaled >= 0 && pv.scaled <= 1200) {
+      frame.evsePresentVoltage = pv.scaled;
+    }
+    frame.summary = `PreChargeRes (${frame.responseCode}, PresentV=${frame.evsePresentVoltage ?? '-'}V)`;
+    return frame;
+  }
+
+  if (messageName === 'PowerDeliveryReq') {
+    br.readBits(2); // SE(ReadyToChargeState) + CH
+    const ready = br.readBits(1) === 1;
+    frame.chargeProgress = ready ? 'Start' : 'Stop';
+    frame.summary = `PowerDeliveryReq (ReadyToCharge=${ready ? 'true (Start)' : 'false (Stop)'})`;
+    return frame;
+  }
+
+  if (messageName === 'PowerDeliveryRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1); // EE(ResponseCode)
+    br.readBits(1); // SE(DC_EVSEStatus)
+    const st = readDinDcEvseStatus(br);
+    if (st) {
+      frame.evseStatusCode = st.statusName;
+      frame.evseNotification = st.evseNotification;
+    }
+    frame.summary = `PowerDeliveryRes (${frame.responseCode}${
+      frame.evseStatusCode ? `, ${frame.evseStatusCode}` : ''
+    })`;
+    return frame;
+  }
+
+  if (messageName === 'CurrentDemandReq') {
+    br.readBits(1); // SE(DC_EVStatus)
+    const st = readDinDcEvStatus(br);
+    if (st) {
+      if (st.soc >= 0) frame.soc = st.soc;
+      frame.evErrorCode = st.evErrorCode;
+      frame.evErrorName = st.evErrorName;
+    }
+    br.readBits(1); // SE(EVTargetCurrent)
+    const tc = readDinPhysicalValue(br);
+    if (tc && tc.scaled >= 0 && tc.scaled <= 1000) {
+      frame.evTargetCurrent = tc.scaled;
+    }
+
+    // Optional fields before ChargingComplete:
+    // 0=EVMaximumVoltageLimit, 1=EVMaximumCurrentLimit, 2=EVMaximumPowerLimit, 3=BulkChargingComplete, 4=ChargingComplete
+    let next = br.readBits(3);
+    if (next === 0) {
+      const mv = readDinPhysicalValue(br);
+      if (mv && mv.scaled >= 0 && mv.scaled <= 1200) frame.evMaxVoltage = mv.scaled;
+      next = br.readBits(3) + 1;
+    }
+    if (next === 1) {
+      const mi = readDinPhysicalValue(br);
+      if (mi && mi.scaled >= 0 && mi.scaled <= 1000) frame.evMaxCurrent = mi.scaled;
+      next = br.readBits(2) + 2;
+    }
+    if (next === 2) {
+      const mp = readDinPhysicalValue(br);
+      if (mp && mp.scaled >= 0) frame.pMaxKw = Number((mp.scaled / 1000).toFixed(1));
+      next = br.readBits(2) + 3;
+    }
+    if (next === 3) {
+      br.readBits(1); // CH(BulkChargingComplete)
+      br.readBits(1); // bool
+      br.readBits(1); // EE
+      br.readBits(1); // SE(ChargingComplete)
+    }
+    if (next <= 4) {
+      br.readBits(1); // CH(ChargingComplete)
+      br.readBits(1); // bool
+      br.readBits(1); // EE
+      // Optional RemainingTimeToFullSoC (0), RemainingTimeToBulkSoC (1), mandatory EVTargetVoltage (2)
+      let n2 = br.readBits(2);
+      if (n2 === 0) {
+        const remFull = readDinPhysicalValue(br);
+        if (remFull && remFull.scaled >= 0) frame.remainingTimeToFullSec = Math.round(remFull.scaled);
+        n2 = br.readBits(2) + 1;
+      }
+      if (n2 === 1) {
+        readDinPhysicalValue(br); // RemainingTimeToBulkSoC
+        br.readBits(1); // SE(EVTargetVoltage)
+      }
+      if (n2 <= 2) {
+        const tv = readDinPhysicalValue(br);
+        if (tv && tv.scaled >= 0 && tv.scaled <= 1200) {
+          frame.evTargetVoltage = tv.scaled;
+        }
+      }
+    }
+
+    const parts = [
+      `TargetI=${frame.evTargetCurrent ?? '-'}A`,
+      `TargetV=${frame.evTargetVoltage ?? '-'}V`,
+      `SOC=${frame.soc ?? '-'}%`,
+    ];
+    if (frame.evErrorCode && frame.evErrorCode > 0) {
+      parts.push(`EVErr=${frame.evErrorCode}(${frame.evErrorName})`);
+    }
+    frame.summary = `CurrentDemandReq (${parts.join(', ')})`;
+    return frame;
+  }
+
+  if (messageName === 'CurrentDemandRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1); // EE(ResponseCode)
+    br.readBits(1); // SE(DC_EVSEStatus)
+    const st = readDinDcEvseStatus(br);
+    if (st) {
+      frame.evseStatusCode = st.statusName;
+      frame.evseNotification = st.evseNotification;
+    }
+    br.readBits(1); // SE(EVSEPresentVoltage)
+    const pv = readDinPhysicalValue(br);
+    if (pv && pv.scaled >= 0 && pv.scaled <= 1200) {
+      frame.evsePresentVoltage = pv.scaled;
+    }
+    br.readBits(1); // SE(EVSEPresentCurrent)
+    const pi = readDinPhysicalValue(br);
+    if (pi && pi.scaled >= 0 && pi.scaled <= 1000) {
+      frame.evsePresentCurrent = pi.scaled;
+    }
+
+    // 3 mandatory limit booleans
+    if (br.remainingBits >= 12) {
+      br.readBits(4); // EVSECurrentLimitAchieved
+      br.readBits(4); // EVSEVoltageLimitAchieved
+      br.readBits(4); // EVSEPowerLimitAchieved
+      let opt = br.readBits(3); // 0=MaxV, 1=MaxI, 2=MaxP, 3=EE
+      if (opt === 0) {
+        const maxV = readDinPhysicalValue(br);
+        if (maxV && maxV.scaled >= 0 && maxV.scaled <= 1200) frame.evseMaxVoltage = maxV.scaled;
+        opt = br.readBits(2) + 1;
+      }
+      if (opt === 1) {
+        const maxI = readDinPhysicalValue(br);
+        if (maxI && maxI.scaled >= 0 && maxI.scaled <= 1000) frame.evseMaxCurrent = maxI.scaled;
+        opt = br.readBits(2) + 2;
+      }
+      if (opt === 2) {
+        const maxP = readDinPhysicalValue(br);
+        if (maxP && maxP.scaled >= 0) frame.evseMaxPowerKw = Number((maxP.scaled / 1000).toFixed(1));
+      }
+    }
+
+    frame.summary = `CurrentDemandRes (${frame.responseCode}, PresentV=${
+      frame.evsePresentVoltage ?? '-'
+    }V, PresentI=${frame.evsePresentCurrent ?? '-'}A)`;
+    return frame;
+  }
+
+  if (messageName === 'WeldingDetectionReq') {
+    br.readBits(1);
+    const st = readDinDcEvStatus(br);
+    if (st) {
+      if (st.soc >= 0) frame.soc = st.soc;
+      frame.evErrorCode = st.evErrorCode;
+      frame.evErrorName = st.evErrorName;
+    }
+    frame.summary = `WeldingDetectionReq (SOC=${frame.soc ?? '-'}%)`;
+    return frame;
+  }
+
+  if (messageName === 'WeldingDetectionRes') {
+    br.readBits(2);
+    frame.responseCode = RESP_CODES[br.readBits(5)] ?? 'OK';
+    br.readBits(1);
+    br.readBits(1);
+    const st = readDinDcEvseStatus(br);
+    if (st) frame.evseStatusCode = st.statusName;
+    br.readBits(1);
+    const pv = readDinPhysicalValue(br);
+    if (pv && pv.scaled >= 0 && pv.scaled <= 1200) frame.evsePresentVoltage = pv.scaled;
+    frame.summary = `WeldingDetectionRes (${frame.responseCode}, PresentV=${
+      frame.evsePresentVoltage ?? '-'
+    }V)`;
+    return frame;
+  }
+
+  return frame;
+}
+
+/**
+ * Decodes `[ISO1?<hex>]`, `[DIN?<hex>]`, `[SDP?<hex>]`, `[APP?<hex>]` frames embedded in EVSIS SECC log lines.
  */
 export function decodeEvsisBinaryTag(
-  protocol: 'ISO1' | 'SDP' | 'APP',
+  protocol: 'ISO1' | 'DIN' | 'SDP' | 'APP',
   hex: string,
   direction?: 'RX' | 'TX',
 ): DecodedExiFrame | null {
@@ -588,6 +1214,8 @@ export function decodeEvsisBinaryTag(
   try {
     if (protocol === 'ISO1') {
       decoded = decodeIso1ExiHex(hex);
+    } else if (protocol === 'DIN') {
+      decoded = decodeDinExiHex(hex);
     } else if (protocol === 'SDP') {
       decoded = decodeSdpHex(hex);
     } else if (protocol === 'APP') {

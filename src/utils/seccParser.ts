@@ -126,10 +126,10 @@ const MONTH_MAP: Record<string, number> = {
   dec: 11,
 };
 
-// EVSIS SECC v0.0.12 native binary EXI / SDP / AppProtocol frames when .v2g_parse(0)
-const RE_EVSIS_BIN_TAG = /\[(RX|TX)\]\s*:\s*\[(ISO1|SDP|APP)\?([0-9A-Fa-f]+)\]/;
+// EVSIS SECC native binary EXI / SDP / AppProtocol frames when .v2g_parse(0)
+const RE_EVSIS_BIN_TAG = /\[(RX|TX)\]\s*:\s*\[(ISO1|DIN|SDP|APP)\?([0-9A-Fa-f]+)\]/;
 
-// EVSIS SECC v0.0.12 native CP / PWM / Available AC Current syntax
+// EVSIS SECC native CP / PWM / Available AC Current syntax
 const RE_EVSIS_CP_TRANS = /CpState\s+'([A-F])'\(\d+\)\s*->\s*'([A-F])'\(\d+\)/i;
 const RE_EVSIS_CP_CUR = /CpState\('([A-F])',\s*\d+\)(?:,\s*x10\((\d+)\))?/i;
 const RE_EVSIS_CP_VOLT = /(?:filteredCpVolt_x10|instCpVolt_x10)\s*(?:=|\()\s*(\d+)/i;
@@ -138,10 +138,10 @@ const RE_EVSIS_PWM_CUR = /duty_x10\((\d+)\)|setSecc_CpPwmDuty\((\d+)\)/i;
 const RE_EVSIS_AVAIL_CURR = /availableAcCurr_x10\s*=\s*(\d+)/i;
 const RE_EVSIS_SLAC_EV_MAC = /EV\s+MAC\s*:\s*([0-9A-Fa-f:]{17})/i;
 
-const RE_LEVEL = /\b(FATAL|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b/i;
+const RE_LEVEL = /\b(FATAL|CRITICAL|CRIT|ERROR|ERRO|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b/i;
 const RE_BRACKET_MODULE = /\[([A-Za-z0-9_/-]{2,20})\]/g;
 const RE_KNOWN_MODULE =
-  /\b(SECC|V2G|SLAC|SDP|TLS|VAS|EVCC|METER|OCPP|PLC|PWM|HAL|RCMU|RELAY|BATT|BATTERY|CP_CTRL|CP|BMS)\b/i;
+  /\b(SECC|V2G|DIN|SLAC|SDP|TLS|VAS|EVCC|METER|OCPP|PLC|PWM|HAL|RCMU|RELAY|BATT|BATTERY|CP_CTRL|CP|BMS)\b/i;
 
 const RE_FW_VERSION =
   /(?:EVSIS[_\s]?SECC\]?|SECC\]?|FW|ver(?:sion)?)\s*[:=]?\s*(v?\d+\.\d+\.\d+(?:[-_.\w]*)?)/i;
@@ -150,14 +150,14 @@ const RE_CP_STATE =
   /(?:cp[_\s-]?state|cp\s*status|pilot[_\s-]?state|state)\s*[:=->\s]+\s*([A-F])\b|\bCP[:\s_-]([A-F])\b|\bState\s+([A-F])\b/i;
 
 const RE_V2G_STAGE =
-  /\b(supportedAppProtocol|SessionSetup|ServiceDiscovery|ServiceDetail|PaymentServiceSelection|PaymentDetails|Authorization|ChargeParameterDiscovery|PowerDelivery|ChargingStatus|MeteringReceipt|SessionStop|CableCheck|PreCharge|CurrentDemand|WeldingDetection)(?:Req|Res)?\b/i;
+  /\b(supportedAppProtocol|SessionSetup|ServiceDiscovery|ServiceDetail|ServicePaymentSelection|PaymentServiceSelection|PaymentDetails|ContractAuthentication|Authorization|ChargeParameterDiscovery|PowerDelivery|ChargingStatus|MeteringReceipt|SessionStop|CableCheck|PreCharge|CurrentDemand|WeldingDetection)(?:Req|Res)?\b/i;
 
 const RE_RESP_CODE =
   /(?:ResponseCode|resp_code|rc)\s*[:=]\s*([A-Za-z0-9_]+)|\b(OK_NewSessionEstablished|OK_OldSessionJoined|FAILED_[A-Za-z0-9_]+|FAILED)\b/;
 
 const RE_EVCC_ID = /(?:EVCCID|evcc_id|evccId|MAC)\s*[:=]\s*([0-9A-Fa-f:-]{12,20})/;
 const RE_ERROR_CODE =
-  /(?:err(?:or)?[_\s-]?code|fault[_\s-]?code|alarm[_\s-]?code)\s*[:=]\s*([A-Za-z0-9_-]+)|\b(ERR_[A-Z0-9_]+|E[0-9]{3,4}|SLAC_TIMEOUT|SDP_FAIL|TLS_HANDSHAKE_FAIL|V2G_TIMEOUT|VAS_TIMEOUT|OVP|UVP|OCP|RCMU_TRIP|GROUND_FAULT|EMERGENCY_STOP|CAN_ID_SECC_EMERGENCY_NOTIF)\b/;
+  /(?:err(?:or)?[_\s-]?code|fault[_\s-]?code|alarm[_\s-]?code)\s*[:=]\s*([A-Za-z0-9_-]+)|\b(ERR_[A-Z0-9_]+|E[0-9]{3,4}|SLAC_TIMEOUT|SDP_FAIL|TLS_HANDSHAKE_FAIL|V2G_TIMEOUT|VAS_TIMEOUT|OVP|UVP|OCP|RCMU_TRIP|GROUND_FAULT|EMERGENCY_STOP|CAN_ID_SECC_EMERGENCY_NOTIF|_FAULT_[A-Za-z0-9_]+)\b/;
 
 // Expanded numeric telemetry patterns covering EVSIS SECC v0.0.12, ISO 15118-2 XML/EXI, VAS BatteryData, bracket units, and Korean labels
 const RE_SOC =
@@ -215,7 +215,7 @@ function normalizeLevel(raw: string | undefined, fileKind: FileKind, line: strin
   if (raw) {
     const up = raw.toUpperCase();
     if (up === 'FATAL' || up === 'CRIT' || up === 'CRITICAL') return 'FATAL';
-    if (up === 'ERR' || up === 'ERROR') return 'ERROR';
+    if (up === 'ERR' || up === 'ERRO' || up === 'ERROR') return 'ERROR';
     if (up === 'WARN' || up === 'WARNING') return 'WARN';
     if (up === 'DEBUG' || up === 'TRACE') return 'DEBUG';
     if (up === 'INFO') return 'INFO';
@@ -223,13 +223,10 @@ function normalizeLevel(raw: string | undefined, fileKind: FileKind, line: strin
   if (fileKind === 'error') {
     if (/\b(FATAL|CRITICAL|PANIC|SEGFAULT|EMERGENCY)\b/i.test(line)) return 'FATAL';
     if (/\b(WARN|RETRY|DEGRADED)\b/i.test(line)) return 'WARN';
-    if (
-      /\b(INFO|OK|ChargingStatus|VAS)\b/i.test(line) &&
-      !/\b(FAIL|ERR|TIMEOUT|FAULT|DROP|ABORT)\b/i.test(line)
-    ) {
-      return 'INFO';
+    if (/\b(FAIL|FAILED|ERR|ERROR|ERRO|TIMEOUT|FAULT|DROP|ABORT|EXCEPTION)\b/i.test(line)) {
+      return 'ERROR';
     }
-    return 'ERROR';
+    return 'INFO';
   }
   if (/\b(FAILED|ERROR|EXCEPTION|FAULT|TIMEOUT|ABORT)\b/i.test(line)) return 'ERROR';
   return 'INFO';
@@ -319,7 +316,7 @@ function extractModule(line: string, fileKind: FileKind): string {
     const token = match[1];
     if (
       !/^\d+$/.test(token) &&
-      !/^(INFO|WARN|WARNING|ERROR|ERR|DEBUG|TRACE|FATAL|CRIT|RX|TX)$/i.test(token)
+      !/^(INFO|WARN|WARNING|ERROR|ERRO|ERR|DEBUG|TRACE|FATAL|CRIT|RX|TX)$/i.test(token)
     ) {
       if (/^VasBattery/i.test(token)) return 'VAS';
       return token.toUpperCase();
@@ -346,19 +343,24 @@ export function parseSeccLine(
   const { tsMs } = extractTimestamp(trimmed, fallbackDateMs, lastTimestampMs);
 
   // Ultra-fast path for EVSIS SECC raw EXI / SDP / AppProtocol hex frames (when .v2g_parse(0))
-  // Handles 220,000+ [V2G] [RX|TX] : [ISO1?...] lines in milliseconds via memoized EXI decoder
+  // Handles 220,000+ [V2G] [RX|TX] : [ISO1?...] / [DIN?...] lines in milliseconds via memoized EXI decoder
   if (trimmed.includes('?') && trimmed.includes('[')) {
     const binMatch = RE_EVSIS_BIN_TAG.exec(trimmed);
     if (binMatch) {
       const direction = binMatch[1] as 'RX' | 'TX';
-      const proto = binMatch[2] as 'ISO1' | 'SDP' | 'APP';
+      const proto = binMatch[2] as 'ISO1' | 'DIN' | 'SDP' | 'APP';
       const hex = binMatch[3];
       const decoded = decodeEvsisBinaryTag(proto, hex, direction);
       if (decoded) {
         const stage = normalizeV2gStageName(decoded.messageName);
         const respCode = decoded.responseCode ?? null;
+        const hasEvFault = decoded.evErrorCode !== undefined && decoded.evErrorCode > 0;
         const level: LogLevel =
-          respCode && /^FAILED/i.test(respCode) ? 'ERROR' : fileKind === 'error' ? 'WARN' : 'INFO';
+          (respCode && /^FAILED/i.test(respCode)) || hasEvFault
+            ? 'ERROR'
+            : fileKind === 'error'
+              ? 'WARN'
+              : 'INFO';
         const isVasFrame =
           decoded.vasServiceId !== undefined ||
           decoded.vasServiceName !== undefined ||
@@ -370,6 +372,23 @@ export function parseSeccLine(
         }
         if (decoded.vasIp) metaParts.push(`IP=${decoded.vasIp}`);
 
+        const decodedVoltage =
+          decoded.evsePresentVoltage ?? decoded.evseNominalVoltage ?? null;
+        const decodedTargetVoltage =
+          decoded.evTargetVoltage ?? (proto === 'ISO1' ? decoded.evMaxVoltage : undefined) ?? null;
+        const decodedCurrent = decoded.evsePresentCurrent ?? null;
+        const decodedTargetCurrent =
+          decoded.evTargetCurrent ?? (proto === 'ISO1' ? decoded.evseMaxCurrent : undefined) ?? null;
+        const decodedPowerKw =
+          decoded.evsePresentVoltage !== undefined && decoded.evsePresentCurrent !== undefined
+            ? Number(((decoded.evsePresentVoltage * Math.max(0, decoded.evsePresentCurrent)) / 1000).toFixed(3))
+            : null;
+        const decodedErrorCode = hasEvFault
+          ? `EV_ERR_${decoded.evErrorCode}_${decoded.evErrorName ?? 'FAULT'}`
+          : respCode && /^FAILED/i.test(respCode)
+            ? respCode
+            : null;
+
         const row: SeccLogRow = {
           id: rowId,
           fileId,
@@ -379,20 +398,20 @@ export function parseSeccLine(
           timestampMs: tsMs,
           timestampStr: formatTimestamp(tsMs),
           level,
-          module: proto === 'SDP' ? 'SDP' : 'V2G',
+          module: proto === 'SDP' ? 'SDP' : proto === 'DIN' ? 'DIN_V2G' : 'V2G',
           cpState: null,
           cpVoltage: null,
           v2gState: stage,
           v2gDirection: direction,
           v2gLatencyMs: null,
           responseCode: respCode,
-          soc: null,
+          soc: decoded.soc ?? null,
           soh: null,
-          voltage: decoded.evseNominalVoltage ?? null,
-          targetVoltage: decoded.evMaxVoltage ?? null,
-          current: null,
-          targetCurrent: decoded.evseMaxCurrent ?? null,
-          powerKw: null,
+          voltage: decodedVoltage,
+          targetVoltage: decodedTargetVoltage,
+          current: decodedCurrent,
+          targetCurrent: decodedTargetCurrent,
+          powerKw: decodedPowerKw,
           energyKwh: null,
           batteryTemp: null,
           cellMaxV: null,
@@ -400,8 +419,8 @@ export function parseSeccLine(
           pwmDuty: null,
           evccId: decoded.evccId ?? null,
           vasActive: isVasFrame,
-          errorCode: respCode && /^FAILED/i.test(respCode) ? respCode : null,
-          message: `[EXI ${direction}] ${metaParts.join(' · ')}`,
+          errorCode: decodedErrorCode,
+          message: `[EXI ${direction}] ${proto === 'DIN' ? '[DIN] ' : ''}${metaParts.join(' · ')}`,
         };
         return { row, detectedFirmware: null };
       }
@@ -811,6 +830,19 @@ export function summarizeAndDiagnoseFile(
   let sdpEndpoint: string | null = null;
   let appProtoNegotiated = false;
   let appProtoDinRejected = false;
+  let isDcSession = false;
+  let dinProtocolNegotiated = false;
+
+  // Steady-state DC current tracking deviation tracker
+  let prevTargetCurrentForStability: number | null = null;
+  let steadyTargetCycles = 0;
+  let maxCurrDevAbs = 0;
+  let maxCurrDevSigned = 0;
+  let maxCurrDevPct = 0;
+  let maxCurrDevTarget = 0;
+  let maxCurrDevPresent = 0;
+  let maxCurrDevRow: SeccLogRow | null = null;
+  let currDevOver4Count = 0;
 
   let lastV2gRxTs: number | null = null;
   let lastV2gRxStage: string | null = null;
@@ -875,6 +907,22 @@ export function summarizeAndDiagnoseFile(
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const msg = r.message;
+
+    if (
+      !isDcSession &&
+      (r.module === 'DIN_V2G' ||
+        msg.includes('[DIN]') ||
+        r.v2gState === 'CableCheck' ||
+        r.v2gState === 'PreCharge' ||
+        r.v2gState === 'CurrentDemand' ||
+        r.v2gState === 'WeldingDetection' ||
+        (r.voltage !== null && r.voltage > 280))
+    ) {
+      isDcSession = true;
+    }
+    if (r.module === 'DIN_V2G' || msg.includes('[DIN]')) {
+      dinProtocolNegotiated = true;
+    }
 
     if (r.level === 'ERROR' || r.level === 'FATAL') errorLineCount++;
     if (r.level === 'WARN') warnLineCount++;
@@ -962,8 +1010,8 @@ export function summarizeAndDiagnoseFile(
           }
         }
 
-        // Extract decoded session / negotiation metadata from non-ChargingStatus EXI messages
-        if (r.v2gState !== 'ChargingStatus') {
+        // Extract decoded session / negotiation metadata from non-ChargingStatus/CurrentDemand EXI messages
+        if (r.v2gState !== 'ChargingStatus' && r.v2gState !== 'CurrentDemand') {
           isImportantProtocolEvent = true;
           if (r.v2gState === 'supportedAppProtocol' && r.v2gDirection === 'TX' && r.responseCode?.startsWith('OK')) {
             appProtoNegotiated = true;
@@ -990,22 +1038,79 @@ export function summarizeAndDiagnoseFile(
             const evM = /ChargeParameterDiscoveryReq\s*\(([^)]+)\)/.exec(msg);
             if (evM) evParamsSummary = evM[1];
           }
+          if (r.v2gState === 'ChargeParameterDiscovery' && r.v2gDirection === 'TX' && isDcSession) {
+            const evseM = /ChargeParameterDiscoveryRes\s*\(([^)]+)\)/.exec(msg);
+            if (evseM) {
+              evParamsSummary = evParamsSummary
+                ? `DIN DC · ${evParamsSummary} / EVSE(${evseM[1]})`
+                : `DIN DC · EVSE(${evseM[1]})`;
+            }
+          }
           if (r.v2gState === 'PowerDelivery' && r.v2gDirection === 'RX') {
-            if (msg.includes('ChargeProgress=Start')) {
+            if (msg.includes('ChargeProgress=Start') || msg.includes('ReadyToCharge=true')) {
               isCurrentlyCharging = true;
               if (chargeStartMs === null) chargeStartMs = r.timestampMs;
               chargeEndMs = r.timestampMs;
-            } else if (msg.includes('ChargeProgress=Stop')) {
+            } else if (msg.includes('ChargeProgress=Stop') || msg.includes('ReadyToCharge=false')) {
               if (chargeStartMs !== null) chargeEndMs = r.timestampMs;
               isCurrentlyCharging = false;
             }
           }
+        }
+        // Detect EV error code reported inside DIN CurrentDemandReq/PreChargeReq EXI frame
+        if (r.errorCode && r.errorCode.startsWith('EV_ERR_') && canAlert(`EXI_${r.errorCode}`, r.timestampMs, 30_000)) {
+          isImportantProtocolEvent = true;
+          pushAnomaly(
+            'critical',
+            'protocol',
+            r.errorCode,
+            `차량 DC EV 오류 코드 수신 (${r.errorCode.replace(/^EV_ERR_\d+_/, '')})`,
+            r,
+            `${r.v2gState}Req · ${r.errorCode} · TargetI=${r.targetCurrent ?? '-'}A, TargetV=${r.targetVoltage ?? '-'}V`,
+            '차량 EVCC가 DIN 70121 DC_EVStatus.EVErrorCode에 고장 코드를 설정하고 요청 전류/전압을 0으로 차단했습니다. 차량 배터리(RESS) 보호 동작, 전류 추종 편차 과다 또는 내부 인터록 오류가 원인입니다.',
+            '고장 발생 직전 1~5초 구간의 TargetCurrent vs PresentCurrent 편차, 출력 전압 급변 및 차량 BMS 고장 코드(DTC)를 교차 점검하십시오.',
+          );
         }
       }
     } else {
       // Non-EXI native EVSIS SECC firmware log inspection
       if (msg.includes('.v2g_parse(0)')) {
         v2gParseDisabled = true;
+      }
+      if (/SeccStatus\.evErrorCode\(\d+\)\s*->\s*([1-9]\d*)/.test(msg)) {
+        const m = /SeccStatus\.evErrorCode\(\d+\)\s*->\s*(\d+)/.exec(msg);
+        const codeNum = m ? m[1] : '?';
+        isImportantProtocolEvent = true;
+        if (canAlert(`SECC_EV_ERR_${codeNum}`, r.timestampMs, 30_000)) {
+          pushAnomaly(
+            'critical',
+            'protocol',
+            `EV_ERROR_CODE_${codeNum}`,
+            `SECC 감지: 차량 EVErrorCode=${codeNum} 고장 전환`,
+            r,
+            `SeccStatus.evErrorCode: 0 → ${codeNum} (4 = FAILED_EVRESSMalfunction)`,
+            '충전 중 차량 EVCC가 DC_EVStatus.EVErrorCode를 0(정상)에서 오류 상태로 변경하여 SECC가 즉시 충전 중단 시퀀스에 진입했습니다.',
+            '해당 시점의 CurrentDemandReq/Res 전류·전압 편차 및 차량측 고전압 배터리/BMS 이상 이력을 점검하십시오.',
+          );
+        }
+      }
+      if (/SeccErrorCode\(0\)\s*->\s*(\d+)\(([^)]+)\)/.test(msg)) {
+        const m = /SeccErrorCode\(0\)\s*->\s*(\d+)\(([^)]+)\)/.exec(msg);
+        if (m && canAlert(`SECC_ERR_${m[1]}`, r.timestampMs, 30_000)) {
+          isImportantProtocolEvent = true;
+          pushAnomaly(
+            'critical',
+            'hardware',
+            `SECC_ERR_${m[1]}_${m[2]}`,
+            `SECC 충전 중 오류 발생: ${m[2]} (코드 ${m[1]})`,
+            r,
+            `SeccErrorCode: 0 → ${m[1]} (${m[2]})`,
+            m[2].includes('WrongCPLevel')
+              ? 'DC 충전 진행 중(SECC_LegacyS_Charging) 정상 종료(PowerDelivery Stop) 이전에 차량이 S2 스위치를 개방하여 CP 상태가 C(6V)에서 B(9V)로 급전환되었습니다.'
+              : `SECC 내부 상태 머신이 충전 중 치명적 오류(${m[2]})를 감지하여 SECC_LegacyS_Error 상태로 천이했습니다.`,
+            '선행 발생한 차량 EVErrorCode, 파워모듈 전류 오버슈트 및 CP 파일럿 전압 파형을 함께 분석하십시오.',
+          );
+        }
       }
       if (msg.includes('CM_ATTEN_CHAR_IND_AVG_AAG=')) {
         const m = /CM_ATTEN_CHAR_IND_AVG_AAG=\(?(\d+)\)?/.exec(msg);
@@ -1164,47 +1269,58 @@ export function summarizeAndDiagnoseFile(
     const rowIndicatesCharging =
       (r.current !== null && r.current >= 0.5) ||
       (r.powerKw !== null && r.powerKw >= 0.15) ||
+      (r.v2gState === 'CurrentDemand' && r.targetCurrent !== null && r.targetCurrent >= 0.5) ||
       (r.v2gState === 'ChargingStatus' && (lastCurrent === null || lastCurrent >= 0.5)) ||
-      (r.cpState === 'C' && (lastV2gState === 'PowerDelivery' || lastV2gState === 'ChargingStatus'));
+      (r.cpState === 'C' &&
+        (lastV2gState === 'PowerDelivery' ||
+          lastV2gState === 'ChargingStatus' ||
+          lastV2gState === 'CurrentDemand'));
 
     if (rowIndicatesCharging) {
       isCurrentlyCharging = true;
       if (chargeStartMs === null) chargeStartMs = r.timestampMs;
       chargeEndMs = r.timestampMs;
-    } else if (r.current !== null && r.current < 0.2 && r.cpState !== 'C') {
+    } else if (r.current !== null && r.current < 0.2 && r.cpState !== 'C' && r.v2gState !== 'CurrentDemand') {
       isCurrentlyCharging = false;
     }
 
     // Update electrical telemetry & integrate energy
     if (r.voltage !== null) {
       lastVoltage = r.voltage;
-      voltageSum += r.voltage;
-      voltageCount++;
-      if (voltageMin === null || r.voltage < voltageMin) voltageMin = r.voltage;
-      if (voltageMax === null || r.voltage > voltageMax) voltageMax = r.voltage;
+      const includeInVoltStats =
+        r.voltage >= 10 && (!isDcSession || r.v2gState !== 'PreCharge');
+      if (includeInVoltStats) {
+        voltageSum += r.voltage;
+        voltageCount++;
+        if (voltageMin === null || r.voltage < voltageMin) voltageMin = r.voltage;
+        if (voltageMax === null || r.voltage > voltageMax) voltageMax = r.voltage;
+      }
 
-      if (r.voltage > 242 && canAlert('OVP', r.timestampMs, 90_000)) {
-        pushAnomaly(
-          'critical',
-          'electrical',
-          'AC_OVER_VOLTAGE',
-          `AC 입력 과전압 감지 (${r.voltage.toFixed(1)} V)`,
-          r,
-          `측정 전압: ${r.voltage.toFixed(1)} V (정상 기준: 220V ±10%, 상한 242V)`,
-          '계통 수전 전압 상승 또는 중성선(N상) 접촉 불량으로 인해 완속 충전기 입력 전압이 정격 허용 범위를 초과했습니다.',
-          '분전반 계통 전압 및 중성선 단자 체결 토크를 점검하고, SECC 과전압 보호 임계값 동작 이력을 확인하십시오.',
-        );
-      } else if (r.voltage > 10 && r.voltage < 198 && canAlert('UVP', r.timestampMs, 90_000)) {
-        pushAnomaly(
-          'warning',
-          'electrical',
-          'AC_UNDER_VOLTAGE',
-          `AC 입력 저전압 강하 감지 (${r.voltage.toFixed(1)} V)`,
-          r,
-          `측정 전압: ${r.voltage.toFixed(1)} V (정상 기준: 220V ±10%, 하한 198V)`,
-          '동시 부하 증가로 인한 선로 전압 강하 또는 입력 케이블 규격 미달/접속부 발열 저항 증가가 원인일 수 있습니다.',
-          '피크 부하 시간대 계통 전압 강하율 및 충전기 입력 단자대 발열 상태를 측정하십시오.',
-        );
+      // Apply AC 220V ±10% OVP/UVP check ONLY on AC sessions (skip DIN/ISO DC fast charging > 275V)
+      if (!isDcSession) {
+        if (r.voltage > 242 && canAlert('OVP', r.timestampMs, 90_000)) {
+          pushAnomaly(
+            'critical',
+            'electrical',
+            'AC_OVER_VOLTAGE',
+            `AC 입력 과전압 감지 (${r.voltage.toFixed(1)} V)`,
+            r,
+            `측정 전압: ${r.voltage.toFixed(1)} V (정상 기준: 220V ±10%, 상한 242V)`,
+            '계통 수전 전압 상승 또는 중성선(N상) 접촉 불량으로 인해 완속 충전기 입력 전압이 정격 허용 범위를 초과했습니다.',
+            '분전반 계통 전압 및 중성선 단자 체결 토크를 점검하고, SECC 과전압 보호 임계값 동작 이력을 확인하십시오.',
+          );
+        } else if (r.voltage > 10 && r.voltage < 198 && canAlert('UVP', r.timestampMs, 90_000)) {
+          pushAnomaly(
+            'warning',
+            'electrical',
+            'AC_UNDER_VOLTAGE',
+            `AC 입력 저전압 강하 감지 (${r.voltage.toFixed(1)} V)`,
+            r,
+            `측정 전압: ${r.voltage.toFixed(1)} V (정상 기준: 220V ±10%, 하한 198V)`,
+            '동시 부하 증가로 인한 선로 전압 강하 또는 입력 케이블 규격 미달/접속부 발열 저항 증가가 원인일 수 있습니다.',
+            '피크 부하 시간대 계통 전압 강하율 및 충전기 입력 단자대 발열 상태를 측정하십시오.',
+          );
+        }
       }
     }
 
@@ -1212,12 +1328,45 @@ export function summarizeAndDiagnoseFile(
       lastTargetVoltage = r.targetVoltage;
     }
     if (r.targetCurrent !== null) {
-      if (lastTargetCurrent !== r.targetCurrent) isImportantProtocolEvent = true;
+      if (
+        prevTargetCurrentForStability !== null &&
+        Math.abs(r.targetCurrent - prevTargetCurrentForStability) <= 0.3
+      ) {
+        steadyTargetCycles++;
+      } else {
+        steadyTargetCycles = 0;
+      }
+      prevTargetCurrentForStability = r.targetCurrent;
+      if (lastTargetCurrent !== r.targetCurrent && !isDcSession) isImportantProtocolEvent = true;
       lastTargetCurrent = r.targetCurrent;
     }
 
     if (r.current !== null) {
+      // DC Steady-state TargetCurrent vs PresentCurrent tracking deviation check (>=5 flat cycles)
       if (
+        isDcSession &&
+        r.v2gState === 'CurrentDemand' &&
+        steadyTargetCycles >= 5 &&
+        lastTargetCurrent !== null &&
+        lastTargetCurrent >= 20 &&
+        r.current >= 5
+      ) {
+        const signedDev = r.current - lastTargetCurrent;
+        const absDev = Math.abs(signedDev);
+        const pctDev = (signedDev / lastTargetCurrent) * 100;
+        if (absDev >= 4.0) currDevOver4Count++;
+        if (absDev > maxCurrDevAbs) {
+          maxCurrDevAbs = absDev;
+          maxCurrDevSigned = signedDev;
+          maxCurrDevPct = pctDev;
+          maxCurrDevTarget = lastTargetCurrent;
+          maxCurrDevPresent = r.current;
+          maxCurrDevRow = r;
+        }
+      }
+
+      if (
+        !isDcSession &&
         isCurrentlyCharging &&
         lastCurrent !== null &&
         lastCurrent >= 12 &&
@@ -1511,9 +1660,11 @@ export function summarizeAndDiagnoseFile(
     const hasMeasuredTelemetry =
       r.soc !== null ||
       r.current !== null ||
+      r.targetCurrent !== null ||
       effectivePowerKw !== null ||
       r.batteryTemp !== null ||
-      (r.voltage !== null && !r.v2gDirection);
+      (r.voltage !== null &&
+        (!r.v2gDirection || r.v2gState === 'CurrentDemand' || r.v2gState === 'PreCharge'));
     const isAnomalyRow = anomalyTimestamps.has(r.timestampMs);
     const isLatencySpike = rowLatencyMs !== null && rowLatencyMs >= 50;
 
@@ -1538,37 +1689,62 @@ export function summarizeAndDiagnoseFile(
       const cpLevelMap: Record<string, number> = { F: -1, E: 0, A: 1, B: 2, C: 3, D: 4 };
       const cpStateLevel = cpCode && cpCode in cpLevelMap ? cpLevelMap[cpCode] : null;
       const finalPower = effectivePowerKw ?? lastPowerKw;
+      const finalEnergy =
+        r.energyKwh ??
+        lastEnergyKwh ??
+        (integratedEnergyKwh > 0 ? Number(integratedEnergyKwh.toFixed(3)) : null);
 
-      rawPoints.push({
-        pointIdx: rawPoints.length,
-        timestampMs: r.timestampMs,
-        timeLabel: formatTimeShort(r.timestampMs),
-        fullTimeStr: r.timestampStr,
-        soc: r.soc ?? lastSoc,
-        soh: r.soh ?? lastSoh,
-        voltage: r.voltage ?? lastVoltage,
-        targetVoltage: r.targetVoltage ?? lastTargetVoltage,
-        current: r.current ?? lastCurrent,
-        targetCurrent: r.targetCurrent ?? lastTargetCurrent,
-        powerKw: finalPower,
-        powerScaled: finalPower !== null ? Number((finalPower * 10).toFixed(2)) : null,
-        energyKwh:
-          r.energyKwh ??
-          lastEnergyKwh ??
-          (integratedEnergyKwh > 0 ? Number(integratedEnergyKwh.toFixed(3)) : null),
-        batteryTemp: r.batteryTemp ?? lastTemp,
-        cellMaxV: r.cellMaxV ?? lastCellMaxV,
-        cellMinV: r.cellMinV ?? lastCellMinV,
-        cpState: cpCode,
-        cpStateLevel,
-        cpVoltage: r.cpVoltage ?? lastCpVoltage,
-        pwmDuty: r.pwmDuty ?? lastPwmDuty,
-        v2gLatencyMs: rowLatencyMs,
-        v2gState: r.v2gState ?? lastV2gState,
-        isCharging: isCurrentlyCharging,
-        hasAnomaly: isAnomalyRow,
-        anomalyLabel: anomalyTimestamps.get(r.timestampMs),
-      });
+      // Pair DIN CurrentDemandReq (RX) + CurrentDemandRes (TX) within the same 25ms cycle into one unified point
+      const prevPt = rawPoints.length > 0 ? rawPoints[rawPoints.length - 1] : null;
+      const canMergeCurrentDemandCycle =
+        prevPt !== null &&
+        r.v2gState === 'CurrentDemand' &&
+        r.v2gDirection === 'TX' &&
+        prevPt.v2gState === 'CurrentDemand' &&
+        Math.abs(r.timestampMs - prevPt.timestampMs) <= 25;
+
+      if (canMergeCurrentDemandCycle && prevPt) {
+        if (r.voltage !== null) prevPt.voltage = r.voltage;
+        if (r.current !== null) prevPt.current = r.current;
+        if (finalPower !== null) {
+          prevPt.powerKw = finalPower;
+          prevPt.powerScaled = Number((finalPower * 10).toFixed(2));
+        }
+        if (finalEnergy !== null) prevPt.energyKwh = finalEnergy;
+        if (rowLatencyMs !== null) prevPt.v2gLatencyMs = rowLatencyMs;
+        if (isAnomalyRow) {
+          prevPt.hasAnomaly = true;
+          prevPt.anomalyLabel = anomalyTimestamps.get(r.timestampMs);
+        }
+      } else {
+        rawPoints.push({
+          pointIdx: rawPoints.length,
+          timestampMs: r.timestampMs,
+          timeLabel: formatTimeShort(r.timestampMs),
+          fullTimeStr: r.timestampStr,
+          soc: r.soc ?? lastSoc,
+          soh: r.soh ?? lastSoh,
+          voltage: r.voltage ?? lastVoltage,
+          targetVoltage: r.targetVoltage ?? lastTargetVoltage,
+          current: r.current ?? lastCurrent,
+          targetCurrent: r.targetCurrent ?? lastTargetCurrent,
+          powerKw: finalPower,
+          powerScaled: finalPower !== null ? Number((finalPower * 10).toFixed(2)) : null,
+          energyKwh: finalEnergy,
+          batteryTemp: r.batteryTemp ?? lastTemp,
+          cellMaxV: r.cellMaxV ?? lastCellMaxV,
+          cellMinV: r.cellMinV ?? lastCellMinV,
+          cpState: cpCode,
+          cpStateLevel,
+          cpVoltage: r.cpVoltage ?? lastCpVoltage,
+          pwmDuty: r.pwmDuty ?? lastPwmDuty,
+          v2gLatencyMs: rowLatencyMs,
+          v2gState: r.v2gState ?? lastV2gState,
+          isCharging: isCurrentlyCharging,
+          hasAnomaly: isAnomalyRow,
+          anomalyLabel: anomalyTimestamps.get(r.timestampMs),
+        });
+      }
       lastEmittedPointTs = r.timestampMs;
     }
   }
@@ -1620,8 +1796,23 @@ export function summarizeAndDiagnoseFile(
           .join(' · ')
       : null;
 
-  // Post-loop check: Distinguish "VAS negotiated on separate TCP socket" vs "No VAS at all"
-  if (chargeStartMs !== null && chargeEndMs !== null && socStart === null && rows.length > 0) {
+  // Post-loop DC current tracking deviation diagnostic (TargetCurrent vs PresentCurrent)
+  if (isDcSession && maxCurrDevRow && maxCurrDevAbs >= 4.0) {
+    const signStr = maxCurrDevSigned > 0 ? '+' : '';
+    pushAnomaly(
+      maxCurrDevAbs >= 8.0 ? 'critical' : 'warning',
+      'electrical',
+      'DC_CURRENT_TRACKING_DEVIATION',
+      `DC 충전 전류 추종 편차 과다 (${signStr}${maxCurrDevSigned.toFixed(1)} A / ${signStr}${maxCurrDevPct.toFixed(2)}%)`,
+      maxCurrDevRow,
+      `TargetCurrent ${maxCurrDevTarget.toFixed(1)} A vs PresentCurrent ${maxCurrDevPresent.toFixed(1)} A (≥4A 이탈 ${currDevOver4Count}회)`,
+      '차량 요청 전류(TargetCurrent)가 일정한 정전류 구간에서도 충전기 출력 실측 전류(PresentCurrent)의 리플/오버슈트 편차가 4A 이상 반복 발생했습니다. 파워모듈 전류 제어 루프 응답 지연, 전류 센서 보정 오차 또는 CAN 지령 갱신 지연이 원인입니다.',
+      '충전기 DC 파워모듈 출력 전류 피드백 캘리브레이션 및 제어보드-파워모듈 간 CAN 전류 지령 주기를 점검하십시오.',
+    );
+  }
+
+  // Post-loop check: Distinguish "VAS negotiated on separate TCP socket" vs "No VAS at all" (AC ISO 15118-2 only)
+  if (!isDcSession && chargeStartMs !== null && chargeEndMs !== null && socStart === null && rows.length > 0) {
     const refRow =
       rows.find((r) => r.v2gState === 'ServiceDetail' || r.v2gState === 'PowerDelivery') || rows[0];
     if (vasServiceInfo) {
@@ -1649,7 +1840,7 @@ export function summarizeAndDiagnoseFile(
     }
   }
 
-  // Build ISO 15118-21:2025 Conformance Verification Matrix
+  // Build ISO 15118-21:2025 / DIN 70121 Conformance Verification Matrix
   const conformanceChecks: IsoConformanceCheck[] = [];
   const hasIsoProtocolActivity =
     exiDecodedCount > 0 || v2gStageSet.size > 0 || slacAvgAttenDb !== null || sdpLatencyMs !== null;
@@ -1711,28 +1902,51 @@ export function summarizeAndDiagnoseFile(
         clause: 'TC21_SECC_SDP_Security',
         standardRef: 'ISO 15118-21:2025 §8.2.2',
         name: 'SDP 전송 계층 보안 (TLS 1.2/1.3 적용 여부)',
-        verdict: sdpSecurity === 'TLS' ? 'PASS' : 'WARN',
+        verdict: sdpSecurity === 'TLS' ? 'PASS' : dinProtocolNegotiated ? 'INFO' : 'WARN',
         measured: sdpSecurity === 'TLS' ? 'TLS (0x00) / TCP' : 'NO_TLS (0x10) / TCP',
-        threshold: 'ISO 15118-20/21: TLS 필수 (15118-2 EIM 허용)',
+        threshold: dinProtocolNegotiated
+          ? 'DIN 70121: NO_TLS 표준 허용'
+          : 'ISO 15118-20/21: TLS 필수 (15118-2 EIM 허용)',
         detail:
           sdpSecurity === 'TLS'
             ? 'TLS 암호화 전송 계층으로 V2G 세션 수립.'
-            : 'ISO 15118-2 EIM 모드에서는 허용되나, ISO 15118-20/21 적합성 기준(TLS 1.3 필수)에는 미달.',
+            : dinProtocolNegotiated
+              ? 'DIN SPEC 70121 DC 급속 세션은 NO_TLS(TCP)가 표준 구성입니다.'
+              : 'ISO 15118-2 EIM 모드에서는 허용되나, ISO 15118-20/21 적합성 기준(TLS 1.3 필수)에는 미달.',
       });
     }
 
-    if (appProtoNegotiated || v2gStageSet.has('supportedAppProtocol')) {
+    if (appProtoNegotiated || v2gStageSet.has('supportedAppProtocol') || dinProtocolNegotiated) {
       conformanceChecks.push({
         id: 'app_proto',
         clause: 'TC21_SECC_SupportedAppProtocol',
-        standardRef: 'ISO 15118-21:2025 §8.2.3',
+        standardRef: dinProtocolNegotiated ? 'DIN SPEC 70121:2014' : 'ISO 15118-21:2025 §8.2.3',
         name: 'V2G 응용 프로토콜 협상',
         verdict: 'PASS',
-        measured: appProtoDinRejected
-          ? 'ISO 15118-2:2013 협상 완료 (DIN 70121 정상 거절)'
-          : 'ISO 15118-2:2013 협상 완료',
+        measured: dinProtocolNegotiated
+          ? 'DIN SPEC 70121:2014 DC 급속 협상 완료'
+          : appProtoDinRejected
+            ? 'ISO 15118-2:2013 협상 완료 (DIN 70121 정상 거절)'
+            : 'ISO 15118-2:2013 협상 완료',
         threshold: 'OK_SuccessfulNegotiation',
         detail: '지원 프로토콜 우선순위 협상 및 SchemaID 확정 완료.',
+      });
+    }
+
+    if (isDcSession && maxCurrDevRow) {
+      const signStr = maxCurrDevSigned > 0 ? '+' : '';
+      conformanceChecks.push({
+        id: 'dc_curr_track',
+        clause: 'DIN 70121 CurrentDemand',
+        standardRef: 'DIN SPEC 70121 §8.4.3 / IEC 61851-23',
+        name: 'DC 출력 전류 추종 정밀도 (Target vs Present)',
+        verdict: maxCurrDevAbs >= 8.0 ? 'FAIL' : maxCurrDevAbs >= 4.0 ? 'WARN' : 'PASS',
+        measured: `최대 편차 ${signStr}${maxCurrDevSigned.toFixed(1)} A (${signStr}${maxCurrDevPct.toFixed(2)}%, ≥4A ${currDevOver4Count}회)`,
+        threshold: '정전류 구간 |Present - Target| < 4.0 A (±3%)',
+        detail:
+          maxCurrDevAbs >= 4.0
+            ? `TargetCurrent ${maxCurrDevTarget.toFixed(1)}A 요청 시 PresentCurrent ${maxCurrDevPresent.toFixed(1)}A로 편차 발생.`
+            : '정전류 구간에서 출력 전류가 요청 전류를 안정적으로 추종함.',
       });
     }
 
@@ -1852,8 +2066,8 @@ export function summarizeAndDiagnoseFile(
   const healthStatus: HealthStatus =
     criticalCount > 0 ? 'critical' : warningCount > 0 ? 'warning' : 'normal';
 
-  // Downsample chart series via LTTB and assign guaranteed sequential pointIdx
-  const chartSeries = downsampleTelemetry(rawPoints, 750).map((pt, idx) => ({
+  // Downsample chart series via LTTB (higher fidelity 1,200 pts for DC CurrentDemand waveform inspection)
+  const chartSeries = downsampleTelemetry(rawPoints, isDcSession ? 1200 : 750).map((pt, idx) => ({
     ...pt,
     pointIdx: idx,
   }));

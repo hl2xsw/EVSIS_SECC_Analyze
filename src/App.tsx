@@ -37,6 +37,13 @@ export default function App() {
   const workerRef = useRef<Worker | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const headerFolderInputRef = useRef<HTMLInputElement>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0 });
+    }
+  }, [activeView]);
 
   const terminateWorker = useCallback(() => {
     if (workerRef.current) {
@@ -192,7 +199,13 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div
+      className={
+        dataset
+          ? 'h-screen overflow-hidden flex flex-col bg-slate-50 text-slate-900'
+          : 'min-h-screen flex flex-col bg-slate-50 text-slate-900'
+      }
+    >
       {/* Hidden folder uploader for Top Bar CTA */}
       <input
         ref={headerFolderInputRef}
@@ -204,7 +217,7 @@ export default function App() {
       />
 
       {/* Top Bar Contract: Strict 3-zone single row */}
-      <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8">
+      <header className="shrink-0 z-30 h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8">
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
@@ -251,7 +264,7 @@ export default function App() {
 
       {/* Mobile Navigation Strip when dataset loaded */}
       {dataset && (
-        <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-2 overflow-x-auto">
+        <div className="shrink-0 md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-2 overflow-x-auto">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
@@ -279,7 +292,7 @@ export default function App() {
           />
         </main>
       ) : (
-        <div className="flex-1 flex flex-col lg:flex-row lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           <FileSidebar
             dataset={dataset}
             selectedFileId={selectedFileId}
@@ -293,8 +306,11 @@ export default function App() {
             }}
           />
 
-          <main className="flex-1 min-w-0 p-6 lg:h-full lg:overflow-y-auto overscroll-contain">
-            <div className="max-w-[1360px] mx-auto">
+          <main
+            ref={mainScrollRef}
+            className="flex-1 min-w-0 min-h-0 h-full overflow-y-auto overscroll-contain scroll-pane p-6"
+          >
+            <div className="max-w-[1360px] mx-auto pb-8">
               {activeView === 'overview' && (
                 <OverviewDashboard
                   dataset={dataset}

@@ -40,7 +40,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
   };
 
   return (
-    <aside className="w-full lg:w-72 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col lg:h-full lg:overflow-hidden">
+    <aside className="w-full md:w-64 lg:w-72 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex flex-col max-h-[38vh] md:max-h-none md:h-full min-h-0 overflow-hidden">
       {/* Folder Summary Header */}
       <div className="p-4 border-b border-slate-200 shrink-0">
         <div className="text-xs text-slate-500 mb-0.5">업로드된 현장 데이터</div>
@@ -94,7 +94,7 @@ export const FileSidebar: React.FC<FileSidebarProps> = ({
       </div>
 
       {/* Independent Scrollable File List */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain max-h-72 lg:max-h-none divide-y divide-slate-100">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pane divide-y divide-slate-100">
         <button
           type="button"
           onClick={() => onSelectFile(null)}

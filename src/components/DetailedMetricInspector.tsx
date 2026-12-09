@@ -103,11 +103,18 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
     [series],
   );
 
+  const isDcCurrentDemand = useMemo(
+    () => file.v2gStagesReached.includes('CurrentDemand') || (file.voltageAvg !== null && file.voltageAvg > 275),
+    [file.v2gStagesReached, file.voltageAvg],
+  );
+
   // Reset cursor and auto-pick the richest available tab when switching files
   useEffect(() => {
     setHoveredIdx(null);
     setPinnedIdx(null);
-    if (!tabAvailability.measuredCurrent && tabAvailability.latency) {
+    if (tabAvailability.measuredCurrent) {
+      setActiveTab('current');
+    } else if (!tabAvailability.measuredCurrent && tabAvailability.latency) {
       setActiveTab('latency');
     } else if (!tabAvailability.measuredCurrent && tabAvailability.cp) {
       setActiveTab('cp');
@@ -232,7 +239,11 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
 
       return [
         {
-          label: hasTargetCurrent ? 'TargetCurrent (EVSE 제한)' : '세션 평균 전류 (기준)',
+          label: hasTargetCurrent
+            ? isDcCurrentDemand
+              ? 'TargetCurrent (EV 요청)'
+              : 'TargetCurrent (EVSE 제한)'
+            : '세션 평균 전류 (기준)',
           value: target !== null ? `${target.toFixed(1)} A` : '-',
           valueClass: 'text-rose-700',
         },
@@ -267,7 +278,9 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
       return [
         {
           label: hasTargetVoltage
-            ? 'TargetVoltage (EV 최대)'
+            ? isDcCurrentDemand
+              ? 'TargetVoltage (EV 목표)'
+              : 'TargetVoltage (EV 최대)'
             : stats.isSinglePhaseAc
               ? 'AC 정격 기준 전압'
               : '세션 평균 전압',
@@ -1119,7 +1132,8 @@ export const DetailedMetricInspector: React.FC<DetailedMetricInspectorProps> = (
             )}
             {activeTab === 'soc' && (
               <div>
-                구간 {file.socStart ?? '-'}% → {file.socEnd ?? '-'}% (VAS {file.vasPacketCount}건)
+                구간 {file.socStart ?? '-'}% → {file.socEnd ?? '-'}% (
+                {isDcCurrentDemand ? 'DIN 70121 EVRESSSOC' : `VAS ${file.vasPacketCount}건`})
               </div>
             )}
             {activeTab === 'power' && (
