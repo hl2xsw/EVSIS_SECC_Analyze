@@ -262,3 +262,125 @@ export async function processLogFilesBatch(
   emitProgress('complete', validItems.length, '', true);
   return dataset;
 }
+
+export interface SingleFileParseMeta {
+  fileId: string;
+  fileKind: FileKind;
+}
+
+/**
+ * On-demand streaming parser for a single uploaded File.
+ * Used when a large folder exceeds MAX_DATAFRAME_ROWS so any of the N files
+ * can still display 100% of its structured DataFrame rows without OOM.
+ */
+export async function parseSingleLogFileRows(
+  file: File,
+  meta: SingleFileParseMeta,
+  onProgress?: (percent: number) => void,
+  options?: { yieldToMainThread?: boolean; signal?: AbortSignal },
+): Promise<SeccLogRow[]> {
+  clearExiDecoderCache();
+  const shouldYield = options?.yieldToMainThread ?? false;
+  const signal = options?.signal;
+
+  const fallbackDateMs = file.lastModified || Date.now();
+  const fileNum = parseInt(meta.fileId.replace(/\D/g, ''), 10) || 1;
+  const rowIdBase = fileNum * 10_000_000;
+
+  const fileRows: SeccLogRow[] = [];
+  let lineNumber = 0;
+  let lastTimestampMs = 0;
+
+  const decoder = new TextDecoder('utf-8');
+  let leftover = '';
+  let offset = 0;
+  let lastProgressAt = 0;
+
+  const emitPct = (force = false) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    if (!force && now - lastProgressAt < 60) return;
+    lastProgressAt = now;
+    const pct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
+    onProgress(pct);
+  };
+
+  emitPct(true);
+
+  while (offset < file.size) {
+    if (signal?.aborted) throw new Error('파일 로드가 취소되었습니다.');
+
+    const slice = file.slice(offset, offset + CHUNK_SIZE);
+    const buf = await slice.arrayBuffer();
+    const isLastChunk = offset + CHUNK_SIZE >= file.size;
+    const text = decoder.decode(buf, { stream: !isLastChunk });
+    offset += buf.byteLength;
+
+    const combined = leftover + text;
+    const lines = combined.split(/\r\n|\n|\r/);
+    leftover = isLastChunk ? '' : (lines.pop() ?? '');
+
+    for (let i = 0; i < lines.length; i++) {
+      lineNumber++;
+      const parsed = parseSeccLine(
+        lines[i],
+        lineNumber,
+        rowIdBase + lineNumber,
+        meta.fileId,
+        file.name,
+        meta.fileKind,
+        fallbackDateMs,
+        lastTimestampMs,
+      );
+      if (parsed) {
+        lastTimestampMs = parsed.row.timestampMs;
+        fileRows.push(parsed.row);
+      }
+    }
+
+    emitPct();
+    if (shouldYield) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  if (leftover.trim()) {
+    lineNumber++;
+    const parsed = parseSeccLine(
+      leftover,
+      lineNumber,
+      rowIdBase + lineNumber,
+      meta.fileId,
+      file.name,
+      meta.fileKind,
+      fallbackDateMs,
+      lastTimestampMs,
+    );
+    if (parsed) {
+      fileRows.push(parsed.row);
+    }
+  }
+
+  // Backfill leading banner lines without timestamps so timestamps match batch summary
+  if (fileRows.length > 1) {
+    let firstRealIdx = -1;
+    for (let k = 0; k < Math.min(fileRows.length, 20); k++) {
+      if (fileRows[k].timestampMs !== fallbackDateMs) {
+        firstRealIdx = k;
+        break;
+      }
+    }
+    if (firstRealIdx > 0) {
+      const anchorMs = fileRows[firstRealIdx].timestampMs;
+      const anchorStr = fileRows[firstRealIdx].timestampStr;
+      for (let k = 0; k < firstRealIdx; k++) {
+        fileRows[k].timestampMs = anchorMs;
+        fileRows[k].timestampStr = anchorStr;
+      }
+    }
+  }
+
+  emitPct(true);
+  return fileRows;
+}
+

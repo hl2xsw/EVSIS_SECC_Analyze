@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import {
   ActiveView,
@@ -23,10 +23,13 @@ import { AnomalyPanel } from './components/AnomalyPanel';
 import { DataFrameExplorer } from './components/DataFrameExplorer';
 import { FileSummaryReports } from './components/FileSummaryReports';
 import { ProcessingOverlay } from './components/ProcessingOverlay';
+import { RawFileViewerModal } from './components/RawFileViewerModal';
 import { generateSampleSeccFolder } from './utils/sampleLogs';
 import { exportAnalysisToExcel, exportAnalysisToPdf } from './utils/reportExporter';
-import { processLogFilesBatch } from './utils/logBatchProcessor';
+import { parseSingleLogFileRows, processLogFilesBatch } from './utils/logBatchProcessor';
 import LogParserWorker from './workers/logParser.worker?worker';
+
+const MAX_CACHED_ON_DEMAND_FILES = 6;
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: 'overview', label: '개요' },
@@ -43,8 +46,25 @@ export default function App() {
   const [progress, setProgress] = useState<WorkerProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // On-demand single-file DataFrame cache (LRU) & loading state for large multi-file folders
+  const [onDemandRowsMap, setOnDemandRowsMap] = useState<Record<string, SeccLogRow[]>>({});
+  const [loadingFileRows, setLoadingFileRows] = useState<{
+    fileId: string;
+    fileName: string;
+    percent: number;
+  } | null>(null);
+  const [rawViewerState, setRawViewerState] = useState<{
+    fileId: string;
+    lineNumber?: number | null;
+  } | null>(null);
+
   const workerRef = useRef<Worker | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const singleFileWorkerRef = useRef<Worker | null>(null);
+  const singleFileAbortRef = useRef<AbortController | null>(null);
+  const singleFileReqIdRef = useRef(0);
+  const rawFilesByPathRef = useRef<Map<string, File>>(new Map());
+  const onDemandOrderRef = useRef<string[]>([]);
   const headerFolderInputRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
   const focusNonceRef = useRef(0);
@@ -66,9 +86,202 @@ export default function App() {
     }
   }, []);
 
+  const cancelSingleFileLoad = useCallback(() => {
+    if (singleFileWorkerRef.current) {
+      singleFileWorkerRef.current.terminate();
+      singleFileWorkerRef.current = null;
+    }
+    if (singleFileAbortRef.current) {
+      singleFileAbortRef.current.abort();
+      singleFileAbortRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    return () => terminateWorker();
-  }, [terminateWorker]);
+    return () => {
+      terminateWorker();
+      cancelSingleFileLoad();
+    };
+  }, [terminateWorker, cancelSingleFileLoad]);
+
+  // Map each parsed fileId back to its disk-backed File handle
+  const fileHandleMap = useMemo(() => {
+    const map = new Map<string, File>();
+    if (!dataset) return map;
+    for (const f of dataset.files) {
+      const handle = rawFilesByPathRef.current.get(f.relativePath);
+      if (handle) map.set(f.fileId, handle);
+    }
+    return map;
+  }, [dataset]);
+
+  // Pre-count how many rows dataset.rows already stores per fileId
+  const datasetRowCountByFileId = useMemo(() => {
+    const counts: Record<string, number> = {};
+    if (!dataset) return counts;
+    for (let i = 0; i < dataset.rows.length; i++) {
+      const fid = dataset.rows[i].fileId;
+      counts[fid] = (counts[fid] ?? 0) + 1;
+    }
+    return counts;
+  }, [dataset]);
+
+  const activeProfileFileId = useMemo(() => {
+    if (!dataset) return null;
+    return selectedFileId ?? dataset.files[0]?.fileId ?? null;
+  }, [dataset, selectedFileId]);
+
+  const storeOnDemandRows = useCallback((fileId: string, rows: SeccLogRow[]) => {
+    const order = onDemandOrderRef.current.filter((id) => id !== fileId);
+    order.push(fileId);
+    const evicted: string[] = [];
+    while (order.length > MAX_CACHED_ON_DEMAND_FILES) {
+      const oldest = order.shift();
+      if (oldest) evicted.push(oldest);
+    }
+    onDemandOrderRef.current = order;
+
+    setOnDemandRowsMap((prev) => {
+      const next = { ...prev, [fileId]: rows };
+      for (const id of evicted) {
+        delete next[id];
+      }
+      return next;
+    });
+  }, []);
+
+  // Automatically load full DataFrame rows on demand when viewing a file excluded/truncated by the 250k global cap
+  useEffect(() => {
+    if (!dataset || activeView !== 'profile' || !activeProfileFileId) {
+      cancelSingleFileLoad();
+      setLoadingFileRows(null);
+      return;
+    }
+
+    const summary = dataset.files.find((f) => f.fileId === activeProfileFileId);
+    if (!summary || summary.parsedRows === 0) {
+      setLoadingFileRows(null);
+      return;
+    }
+
+    // Already cached on demand or already complete in dataset.rows
+    if (onDemandRowsMap[activeProfileFileId]) {
+      setLoadingFileRows(null);
+      return;
+    }
+    const existingCount = datasetRowCountByFileId[activeProfileFileId] ?? 0;
+    if (existingCount >= summary.parsedRows) {
+      setLoadingFileRows(null);
+      return;
+    }
+
+    const fileHandle = fileHandleMap.get(activeProfileFileId);
+    if (!fileHandle) {
+      setLoadingFileRows(null);
+      return;
+    }
+
+    cancelSingleFileLoad();
+    const requestId = ++singleFileReqIdRef.current;
+    setLoadingFileRows({
+      fileId: activeProfileFileId,
+      fileName: summary.fileName,
+      percent: 0,
+    });
+
+    const runFallback = async () => {
+      const controller = new AbortController();
+      singleFileAbortRef.current = controller;
+      try {
+        const parsedRows = await parseSingleLogFileRows(
+          fileHandle,
+          { fileId: activeProfileFileId, fileKind: summary.fileKind },
+          (percent) => {
+            if (singleFileReqIdRef.current === requestId) {
+              setLoadingFileRows({
+                fileId: activeProfileFileId,
+                fileName: summary.fileName,
+                percent,
+              });
+            }
+          },
+          { yieldToMainThread: true, signal: controller.signal },
+        );
+        if (singleFileReqIdRef.current === requestId) {
+          storeOnDemandRows(activeProfileFileId, parsedRows);
+          setLoadingFileRows(null);
+        }
+      } catch {
+        if (singleFileReqIdRef.current === requestId) {
+          setLoadingFileRows(null);
+        }
+      } finally {
+        if (singleFileAbortRef.current === controller) {
+          singleFileAbortRef.current = null;
+        }
+      }
+    };
+
+    try {
+      const worker = new LogParserWorker();
+      singleFileWorkerRef.current = worker;
+
+      worker.onmessage = (
+        event: MessageEvent<
+          | { type: 'SINGLE_PROGRESS'; requestId: number; fileId: string; percent: number }
+          | { type: 'SINGLE_COMPLETE'; requestId: number; fileId: string; rows: SeccLogRow[] }
+          | { type: 'SINGLE_ERROR'; requestId: number; fileId: string; message: string }
+        >,
+      ) => {
+        const msg = event.data;
+        if (msg.requestId !== singleFileReqIdRef.current) return;
+
+        if (msg.type === 'SINGLE_PROGRESS') {
+          setLoadingFileRows({
+            fileId: msg.fileId,
+            fileName: summary.fileName,
+            percent: msg.percent,
+          });
+        } else if (msg.type === 'SINGLE_COMPLETE') {
+          storeOnDemandRows(msg.fileId, msg.rows);
+          setLoadingFileRows(null);
+          cancelSingleFileLoad();
+        } else if (msg.type === 'SINGLE_ERROR') {
+          setLoadingFileRows(null);
+          cancelSingleFileLoad();
+        }
+      };
+
+      worker.onerror = () => {
+        if (singleFileReqIdRef.current !== requestId) return;
+        cancelSingleFileLoad();
+        void runFallback();
+      };
+
+      worker.postMessage({
+        type: 'PARSE_SINGLE_FILE',
+        requestId,
+        file: fileHandle,
+        fileId: activeProfileFileId,
+        fileKind: summary.fileKind,
+      });
+    } catch {
+      void runFallback();
+    }
+
+    return () => {
+      cancelSingleFileLoad();
+    };
+  }, [
+    dataset,
+    activeView,
+    activeProfileFileId,
+    onDemandRowsMap,
+    datasetRowCountByFileId,
+    fileHandleMap,
+    cancelSingleFileLoad,
+    storeOnDemandRows,
+  ]);
 
   const runMainThreadFallback = useCallback(
     async (folderName: string, items: UploadedFileEntry[]) => {
@@ -103,7 +316,19 @@ export default function App() {
   const runAsyncLogAnalysis = useCallback(
     (folderName: string, items: UploadedFileEntry[]) => {
       terminateWorker();
+      cancelSingleFileLoad();
       setErrorMessage(null);
+      setOnDemandRowsMap({});
+      onDemandOrderRef.current = [];
+      setLoadingFileRows(null);
+      setRawViewerState(null);
+
+      // Keep disk-backed File handles so any file can be inspected on demand (DataFrame & raw view)
+      const pathMap = new Map<string, File>();
+      for (const it of items) {
+        pathMap.set(it.relativePath, it.file);
+      }
+      rawFilesByPathRef.current = pathMap;
 
       setProgress({
         phase: 'reading',
@@ -159,7 +384,7 @@ export default function App() {
         void runMainThreadFallback(folderName, items);
       }
     },
-    [terminateWorker, runMainThreadFallback],
+    [terminateWorker, cancelSingleFileLoad, runMainThreadFallback],
   );
 
   const handleLoadSample = useCallback(() => {
@@ -364,6 +589,12 @@ export default function App() {
             onExportExcel={handleExportExcel}
             onExportPdf={() => handleExportPdf()}
             onResetWorkspace={() => {
+              cancelSingleFileLoad();
+              rawFilesByPathRef.current.clear();
+              onDemandOrderRef.current = [];
+              setOnDemandRowsMap({});
+              setLoadingFileRows(null);
+              setRawViewerState(null);
               setDataset(null);
               setSelectedFileId(null);
               setProfileFocus(null);
@@ -392,7 +623,7 @@ export default function App() {
                 <div className="space-y-6">
                   <ChargingProfileCharts
                     files={dataset.files}
-                    selectedFileId={selectedFileId ?? dataset.files[0]?.fileId ?? null}
+                    selectedFileId={activeProfileFileId}
                     onSelectFile={(id) => handleSelectFile(id)}
                     anomalies={dataset.anomalies}
                     focusTarget={profileFocus}
@@ -403,11 +634,25 @@ export default function App() {
                   <DataFrameExplorer
                     rows={dataset.rows}
                     files={dataset.files}
-                    selectedFileId={selectedFileId ?? dataset.files[0]?.fileId ?? null}
+                    selectedFileId={activeProfileFileId}
                     rowsTruncated={dataset.rowsTruncated}
                     focusTarget={profileFocus}
                     onSelectRow={handleSelectDataFrameRow}
                     onSelectFile={(id) => handleSelectFile(id)}
+                    activeFileRows={
+                      activeProfileFileId ? (onDemandRowsMap[activeProfileFileId] ?? null) : null
+                    }
+                    isLoadingActiveFile={
+                      loadingFileRows !== null && loadingFileRows.fileId === activeProfileFileId
+                    }
+                    loadingPercent={loadingFileRows?.percent ?? 0}
+                    loadingFileName={loadingFileRows?.fileName}
+                    canOpenRawFile={
+                      activeProfileFileId !== null && fileHandleMap.has(activeProfileFileId)
+                    }
+                    onOpenRawFile={(fileId, lineNumber) =>
+                      setRawViewerState({ fileId, lineNumber: lineNumber ?? null })
+                    }
                   />
                 </div>
               )}
@@ -436,6 +681,23 @@ export default function App() {
       {progress && (
         <ProcessingOverlay progress={progress} onCancel={handleCancelProcessing} />
       )}
+
+      {rawViewerState &&
+        dataset &&
+        (() => {
+          const rawFile = fileHandleMap.get(rawViewerState.fileId);
+          const rawMeta = dataset.files.find((f) => f.fileId === rawViewerState.fileId);
+          if (!rawFile || !rawMeta) return null;
+          return (
+            <RawFileViewerModal
+              file={rawFile}
+              fileName={rawMeta.fileName}
+              fileKind={rawMeta.fileKind}
+              initialLineNumber={rawViewerState.lineNumber}
+              onClose={() => setRawViewerState(null)}
+            />
+          );
+        })()}
     </div>
   );
 }

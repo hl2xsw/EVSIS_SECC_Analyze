@@ -7,6 +7,8 @@ import {
   ArrowUpDown,
   X,
   Crosshair,
+  FileCode2,
+  Loader2,
 } from 'lucide-react';
 import { FileSummaryReport, LogLevel, ProfileFocusTarget, SeccLogRow } from '../types/secc';
 import { exportDataFrameToCsv } from '../utils/reportExporter';
@@ -19,6 +21,12 @@ interface DataFrameExplorerProps {
   focusTarget?: ProfileFocusTarget | null;
   onSelectRow?: (row: SeccLogRow) => void;
   onSelectFile?: (fileId: string) => void;
+  activeFileRows?: SeccLogRow[] | null;
+  isLoadingActiveFile?: boolean;
+  loadingPercent?: number;
+  loadingFileName?: string;
+  canOpenRawFile?: boolean;
+  onOpenRawFile?: (fileId: string, lineNumber?: number | null) => void;
 }
 
 type SortKey = 'id' | 'timestampMs' | 'soc' | 'voltage' | 'current' | 'powerKw';
@@ -86,6 +94,12 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
   focusTarget,
   onSelectRow,
   onSelectFile,
+  activeFileRows,
+  isLoadingActiveFile = false,
+  loadingPercent = 0,
+  loadingFileName,
+  canOpenRawFile = false,
+  onOpenRawFile,
 }) => {
   const [fileFilter, setFileFilter] = useState<string>(selectedFileId || 'all');
   const [fileKindFilter, setFileKindFilter] = useState<'all' | 'log' | 'error'>('all');
@@ -126,16 +140,34 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
     }
   }, [focusTarget]);
 
+  // Use on-demand full rows for the active file when loaded; fall back to global batch rows
+  const usingActiveFileRows =
+    fileFilter !== 'all' &&
+    fileFilter === selectedFileId &&
+    activeFileRows !== null &&
+    activeFileRows !== undefined;
+
+  const sourceRows = useMemo(() => {
+    if (usingActiveFileRows && activeFileRows) return activeFileRows;
+    return rows;
+  }, [usingActiveFileRows, activeFileRows, rows]);
+
+  const showLoadingPlaceholder =
+    isLoadingActiveFile && fileFilter !== 'all' && fileFilter === selectedFileId;
+
   // Step 1: When chart or anomaly sets focusTarget, find matching row and ensure filters don't hide it
   useEffect(() => {
     if (!focusTarget) return;
     if (focusTarget.source === 'dataframe') return;
     if (lastHandledNonceRef.current === focusTarget.nonce) return;
 
-    lastHandledNonceRef.current = focusTarget.nonce;
-
-    const matched = findMatchingRow(rows, focusTarget);
+    const searchPool =
+      focusTarget.fileId === selectedFileId && activeFileRows ? activeFileRows : rows;
+    const matched = findMatchingRow(searchPool, focusTarget);
     if (!matched) return;
+
+    // Mark handled only after a matching row is actually available (supports async on-demand loading)
+    lastHandledNonceRef.current = focusTarget.nonce;
 
     if (fileFilter !== matched.fileId) {
       setFileFilter(matched.fileId);
@@ -159,15 +191,25 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
 
     setInspectedRow(matched);
     setPendingJump({ rowId: matched.id, nonce: focusTarget.nonce });
-  }, [focusTarget, rows, fileFilter, fileKindFilter, levelFilter, telemetryOnly, searchQuery]);
+  }, [
+    focusTarget,
+    rows,
+    activeFileRows,
+    selectedFileId,
+    fileFilter,
+    fileKindFilter,
+    levelFilter,
+    telemetryOnly,
+    searchQuery,
+  ]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const out: SeccLogRow[] = [];
 
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      if (fileFilter !== 'all' && r.fileId !== fileFilter) continue;
+    for (let i = 0; i < sourceRows.length; i++) {
+      const r = sourceRows[i];
+      if (!usingActiveFileRows && fileFilter !== 'all' && r.fileId !== fileFilter) continue;
       if (fileKindFilter === 'error' && r.fileKind !== 'error') continue;
       if (fileKindFilter === 'log' && r.fileKind === 'error') continue;
       if (levelFilter !== 'all' && r.level !== levelFilter) continue;
@@ -186,7 +228,17 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
     }
 
     return out;
-  }, [rows, fileFilter, fileKindFilter, levelFilter, telemetryOnly, searchQuery, sortKey, sortAsc]);
+  }, [
+    sourceRows,
+    usingActiveFileRows,
+    fileFilter,
+    fileKindFilter,
+    levelFilter,
+    telemetryOnly,
+    searchQuery,
+    sortKey,
+    sortAsc,
+  ]);
 
   // Step 2: Once filteredRows reflects cleared filters, jump to the page containing pendingJump.rowId
   useEffect(() => {
@@ -245,6 +297,9 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
     return 'text-slate-700';
   };
 
+  const targetRawFileId =
+    fileFilter !== 'all' ? fileFilter : (selectedFileId ?? files[0]?.fileId ?? null);
+
   return (
     <div className="space-y-4">
       {/* Toolbar */}
@@ -255,21 +310,59 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
               변환된 로그 데이터프레임 (Structured DataFrame)
             </h2>
             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-              필터 결과 {filteredRows.length.toLocaleString()}행 / 전체 적재{' '}
-              {rows.length.toLocaleString()}행 · 행 클릭 시 상단 통합 충전 프로필 위치 자동 표시
-              {rowsTruncated ? ' (대용량 메모리 보호를 위해 상위 250,000행 표시)' : ''}
+              {showLoadingPlaceholder ? (
+                <>
+                  {loadingFileName ?? '선택 파일'} 전체 로그 행 불러오는 중 ({loadingPercent}%)...
+                </>
+              ) : usingActiveFileRows ? (
+                <>
+                  필터 결과 {filteredRows.length.toLocaleString()}행 / 현재 파일 전체{' '}
+                  {sourceRows.length.toLocaleString()}행 · 행 클릭 시 상단 통합 충전 프로필 위치
+                  자동 표시
+                </>
+              ) : (
+                <>
+                  필터 결과 {filteredRows.length.toLocaleString()}행 / 전체 적재{' '}
+                  {rows.length.toLocaleString()}행 · 행 클릭 시 상단 통합 충전 프로필 위치 자동 표시
+                  {rowsTruncated
+                    ? ' (전체 파일 보기 시 상위 250,000행 표시 · 개별 파일 선택 시 전체 행 자동 로드)'
+                    : ''}
+                </>
+              )}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => exportDataFrameToCsv(filteredRows, 'EVSIS_SECC_DataFrame')}
-            disabled={filteredRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            필터 결과 CSV 저장
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenRawFile && targetRawFileId && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenRawFile(
+                    targetRawFileId,
+                    inspectedRow && inspectedRow.fileId === targetRawFileId
+                      ? inspectedRow.lineNumber
+                      : null,
+                  )
+                }
+                disabled={!canOpenRawFile}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="선택된 로그/에러 파일의 원본 텍스트 전체를 확인합니다"
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                원본 파일 보기
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => exportDataFrameToCsv(filteredRows, 'EVSIS_SECC_DataFrame')}
+              disabled={filteredRows.length === 0 || showLoadingPlaceholder}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              필터 결과 CSV 저장
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100">
@@ -427,7 +520,27 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono text-xs tabular-nums">
-              {pageSlice.length === 0 ? (
+              {showLoadingPlaceholder ? (
+                <tr>
+                  <td colSpan={13} className="py-14 text-center font-sans text-sm text-slate-600">
+                    <div className="inline-flex flex-col items-center gap-2.5">
+                      <div className="inline-flex items-center gap-2 font-medium text-slate-800">
+                        <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
+                        <span>
+                          {loadingFileName ?? '선택한 파일'}의 전체 데이터프레임 행을 불러오는
+                          중입니다... ({loadingPercent}%)
+                        </span>
+                      </div>
+                      <div className="w-56 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-600 transition-all duration-150"
+                          style={{ width: `${Math.max(4, loadingPercent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              ) : pageSlice.length === 0 ? (
                 <tr>
                   <td colSpan={13} className="py-12 text-center font-sans text-sm text-slate-500">
                     조건에 일치하는 데이터프레임 행이 없습니다.
@@ -563,19 +676,31 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
       {/* Row Inspector Panel */}
       {inspectedRow && (
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
             <div className="text-xs font-mono text-slate-800 font-semibold">
               행 상세 검사 · {inspectedRow.fileName} (Line #{inspectedRow.lineNumber}) ·{' '}
               {inspectedRow.timestampStr}
             </div>
-            <button
-              type="button"
-              onClick={() => setInspectedRow(null)}
-              className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-              aria-label="닫기"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenRawFile && canOpenRawFile && (
+                <button
+                  type="button"
+                  onClick={() => onOpenRawFile(inspectedRow.fileId, inspectedRow.lineNumber)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded transition-colors cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  원본에서 이 위치 보기 (Line #{inspectedRow.lineNumber})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setInspectedRow(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="닫기"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs font-mono tabular-nums mb-3">
