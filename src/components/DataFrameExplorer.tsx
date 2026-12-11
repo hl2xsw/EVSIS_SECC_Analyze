@@ -1,6 +1,14 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Search, ChevronLeft, ChevronRight, ArrowUpDown, X } from 'lucide-react';
-import { FileSummaryReport, LogLevel, SeccLogRow } from '../types/secc';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpDown,
+  X,
+  Crosshair,
+} from 'lucide-react';
+import { FileSummaryReport, LogLevel, ProfileFocusTarget, SeccLogRow } from '../types/secc';
 import { exportDataFrameToCsv } from '../utils/reportExporter';
 
 interface DataFrameExplorerProps {
@@ -8,15 +16,76 @@ interface DataFrameExplorerProps {
   files: FileSummaryReport[];
   selectedFileId: string | null;
   rowsTruncated: boolean;
+  focusTarget?: ProfileFocusTarget | null;
+  onSelectRow?: (row: SeccLogRow) => void;
+  onSelectFile?: (fileId: string) => void;
 }
 
 type SortKey = 'id' | 'timestampMs' | 'soc' | 'voltage' | 'current' | 'powerKw';
+
+function rowHasTelemetry(r: SeccLogRow): boolean {
+  return (
+    r.soc !== null ||
+    r.voltage !== null ||
+    r.current !== null ||
+    r.targetCurrent !== null ||
+    r.batteryTemp !== null ||
+    r.cpVoltage !== null ||
+    r.v2gLatencyMs !== null
+  );
+}
+
+function rowMatchesSearch(r: SeccLogRow, q: string): boolean {
+  return (
+    r.message.toLowerCase().includes(q) ||
+    r.module.toLowerCase().includes(q) ||
+    (r.v2gState !== null && r.v2gState.toLowerCase().includes(q)) ||
+    (r.errorCode !== null && r.errorCode.toLowerCase().includes(q)) ||
+    r.fileName.toLowerCase().includes(q)
+  );
+}
+
+function findMatchingRow(rows: SeccLogRow[], target: ProfileFocusTarget): SeccLogRow | null {
+  let bestRow: SeccLogRow | null = null;
+  let bestDiff = Infinity;
+  let bestHasTelemetry = false;
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.fileId !== target.fileId) continue;
+
+    if (target.rowId !== undefined && r.id === target.rowId) {
+      return r;
+    }
+    if (target.lineNumber !== undefined && r.lineNumber === target.lineNumber) {
+      return r;
+    }
+
+    const diff = Math.abs(r.timestampMs - target.timestampMs);
+    const hasTel = rowHasTelemetry(r);
+
+    if (
+      diff < bestDiff - 15 ||
+      (Math.abs(diff - bestDiff) <= 15 && hasTel && !bestHasTelemetry) ||
+      (diff < bestDiff && hasTel === bestHasTelemetry)
+    ) {
+      bestDiff = diff;
+      bestRow = r;
+      bestHasTelemetry = hasTel;
+    }
+  }
+
+  return bestRow;
+}
 
 export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
   rows,
   files,
   selectedFileId,
   rowsTruncated,
+  focusTarget,
+  onSelectRow,
+  onSelectFile,
 }) => {
   const [fileFilter, setFileFilter] = useState<string>(selectedFileId || 'all');
   const [fileKindFilter, setFileKindFilter] = useState<'all' | 'log' | 'error'>('all');
@@ -28,12 +97,69 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [inspectedRow, setInspectedRow] = useState<SeccLogRow | null>(null);
+  const [pendingJump, setPendingJump] = useState<{ rowId: number; nonce: number } | null>(null);
+  const [pendingScrollRowId, setPendingScrollRowId] = useState<number | null>(null);
 
-  // Keep synced when user switches file from sidebar
-  React.useEffect(() => {
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const lastHandledNonceRef = useRef<number | null>(null);
+
+  // Keep synced when user switches file from sidebar or chart selector
+  useEffect(() => {
     setFileFilter(selectedFileId || 'all');
-    setPage(1);
+    if (
+      focusTarget &&
+      focusTarget.source === 'dataframe' &&
+      focusTarget.rowId !== undefined &&
+      focusTarget.fileId === selectedFileId
+    ) {
+      setPendingJump({ rowId: focusTarget.rowId, nonce: focusTarget.nonce });
+    } else {
+      setPage(1);
+    }
   }, [selectedFileId]);
+
+  // Clear inspected row when focusTarget is explicitly cleared
+  useEffect(() => {
+    if (focusTarget === null) {
+      setInspectedRow(null);
+      lastHandledNonceRef.current = null;
+    }
+  }, [focusTarget]);
+
+  // Step 1: When chart or anomaly sets focusTarget, find matching row and ensure filters don't hide it
+  useEffect(() => {
+    if (!focusTarget) return;
+    if (focusTarget.source === 'dataframe') return;
+    if (lastHandledNonceRef.current === focusTarget.nonce) return;
+
+    lastHandledNonceRef.current = focusTarget.nonce;
+
+    const matched = findMatchingRow(rows, focusTarget);
+    if (!matched) return;
+
+    if (fileFilter !== matched.fileId) {
+      setFileFilter(matched.fileId);
+    }
+    if (
+      (fileKindFilter === 'error' && matched.fileKind !== 'error') ||
+      (fileKindFilter === 'log' && matched.fileKind === 'error')
+    ) {
+      setFileKindFilter('all');
+    }
+    if (levelFilter !== 'all' && matched.level !== levelFilter) {
+      setLevelFilter('all');
+    }
+    if (telemetryOnly && !rowHasTelemetry(matched)) {
+      setTelemetryOnly(false);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q && !rowMatchesSearch(matched, q)) {
+      setSearchQuery('');
+    }
+
+    setInspectedRow(matched);
+    setPendingJump({ rowId: matched.id, nonce: focusTarget.nonce });
+  }, [focusTarget, rows, fileFilter, fileKindFilter, levelFilter, telemetryOnly, searchQuery]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -45,24 +171,8 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
       if (fileKindFilter === 'error' && r.fileKind !== 'error') continue;
       if (fileKindFilter === 'log' && r.fileKind === 'error') continue;
       if (levelFilter !== 'all' && r.level !== levelFilter) continue;
-      if (
-        telemetryOnly &&
-        r.soc === null &&
-        r.voltage === null &&
-        r.current === null &&
-        r.batteryTemp === null
-      ) {
-        continue;
-      }
-      if (q) {
-        const hit =
-          r.message.toLowerCase().includes(q) ||
-          r.module.toLowerCase().includes(q) ||
-          (r.v2gState && r.v2gState.toLowerCase().includes(q)) ||
-          (r.errorCode && r.errorCode.toLowerCase().includes(q)) ||
-          r.fileName.toLowerCase().includes(q);
-        if (!hit) continue;
-      }
+      if (telemetryOnly && !rowHasTelemetry(r)) continue;
+      if (q && !rowMatchesSearch(r, q)) continue;
       out.push(r);
     }
 
@@ -78,12 +188,40 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
     return out;
   }, [rows, fileFilter, fileKindFilter, levelFilter, telemetryOnly, searchQuery, sortKey, sortAsc]);
 
+  // Step 2: Once filteredRows reflects cleared filters, jump to the page containing pendingJump.rowId
+  useEffect(() => {
+    if (!pendingJump) return;
+    const idx = filteredRows.findIndex((r) => r.id === pendingJump.rowId);
+    if (idx < 0) return;
+
+    const targetPage = Math.floor(idx / pageSize) + 1;
+    setPage(targetPage);
+    setPendingScrollRowId(pendingJump.rowId);
+    setPendingJump(null);
+  }, [pendingJump, filteredRows, pageSize]);
+
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pageSlice = useMemo(() => {
     const start = (safePage - 1) * pageSize;
     return filteredRows.slice(start, start + pageSize);
   }, [filteredRows, safePage, pageSize]);
+
+  // Step 3: Once the target <tr> is rendered in pageSlice, center it inside the table scroll box
+  useEffect(() => {
+    if (pendingScrollRowId === null) return;
+    const scrollBox = tableScrollRef.current;
+    if (!scrollBox) return;
+
+    const rowEl = scrollBox.querySelector<HTMLTableRowElement>(
+      `tr[data-row-id="${pendingScrollRowId}"]`,
+    );
+    if (!rowEl) return;
+
+    const targetTop = rowEl.offsetTop - scrollBox.clientHeight / 2 + rowEl.clientHeight / 2;
+    scrollBox.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    setPendingScrollRowId(null);
+  }, [pendingScrollRowId, pageSlice]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -93,6 +231,11 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
       setSortAsc(key === 'id' || key === 'timestampMs');
     }
     setPage(1);
+  };
+
+  const handleRowClick = (row: SeccLogRow) => {
+    setInspectedRow(row);
+    onSelectRow?.(row);
   };
 
   const levelColor = (lvl: LogLevel) => {
@@ -113,7 +256,7 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
             </h2>
             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
               필터 결과 {filteredRows.length.toLocaleString()}행 / 전체 적재{' '}
-              {rows.length.toLocaleString()}행
+              {rows.length.toLocaleString()}행 · 행 클릭 시 상단 통합 충전 프로필 위치 자동 표시
               {rowsTruncated ? ' (대용량 메모리 보호를 위해 상위 250,000행 표시)' : ''}
             </p>
           </div>
@@ -134,8 +277,12 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
             aria-label="파일 필터"
             value={fileFilter}
             onChange={(e) => {
-              setFileFilter(e.target.value);
+              const val = e.target.value;
+              setFileFilter(val);
               setPage(1);
+              if (val !== 'all') {
+                onSelectFile?.(val);
+              }
             }}
             className="text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200 rounded-md px-2.5 py-1.5 focus:outline-none focus:border-sky-500 max-w-[240px]"
           >
@@ -188,7 +335,7 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
               }}
               className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
             />
-            계측값(SOC·V·A·온도) 포함 행만
+            계측값(SOC·V·A·CP·V2G) 포함 행만
           </label>
 
           <div className="relative flex-1 min-w-[200px]">
@@ -209,10 +356,13 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
 
       {/* DataFrame Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        <div
+          ref={tableScrollRef}
+          className="overflow-x-auto max-h-[460px] overflow-y-auto overscroll-contain scroll-pane relative"
+        >
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
                 <th className="py-2.5 px-3 whitespace-nowrap">
                   <button
                     type="button"
@@ -284,53 +434,81 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
                   </td>
                 </tr>
               ) : (
-                pageSlice.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => setInspectedRow(r)}
-                    className={`cursor-pointer transition-colors ${
-                      inspectedRow?.id === r.id
-                        ? 'bg-sky-50'
-                        : r.level === 'ERROR' || r.level === 'FATAL'
-                          ? 'bg-rose-50/40 hover:bg-rose-50/80'
-                          : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <td className="py-2 px-3 text-slate-400">{r.lineNumber}</td>
-                    <td className="py-2 px-3 text-slate-700 max-w-[160px] truncate" title={r.fileName}>
-                      {r.fileName}
-                    </td>
-                    <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{r.timestampStr}</td>
-                    <td className={`py-2 px-2.5 whitespace-nowrap ${levelColor(r.level)}`}>
-                      {r.level}
-                    </td>
-                    <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">{r.module}</td>
-                    <td className="py-2 px-2.5 text-slate-800 font-semibold whitespace-nowrap">
-                      {r.cpState ?? '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap max-w-[140px] truncate">
-                      {r.v2gState ?? '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right text-sky-700 font-medium">
-                      {r.soc !== null ? r.soc.toFixed(1) : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right text-slate-800">
-                      {r.voltage !== null ? r.voltage.toFixed(1) : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right text-emerald-700">
-                      {r.current !== null ? r.current.toFixed(1) : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right text-amber-700">
-                      {r.powerKw !== null ? r.powerKw.toFixed(2) : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right text-slate-700">
-                      {r.batteryTemp !== null ? r.batteryTemp.toFixed(1) : '-'}
-                    </td>
-                    <td className="py-2 px-3 text-slate-500 max-w-[340px] truncate">
-                      {r.message}
-                    </td>
-                  </tr>
-                ))
+                pageSlice.map((r) => {
+                  const isSelected = inspectedRow?.id === r.id;
+                  return (
+                    <tr
+                      key={r.id}
+                      data-row-id={r.id}
+                      onClick={() => handleRowClick(r)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-sky-100/90 ring-1 ring-inset ring-sky-400'
+                          : r.level === 'ERROR' || r.level === 'FATAL'
+                            ? 'bg-rose-50/40 hover:bg-rose-50/80'
+                            : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <td
+                        className={`py-2 px-3 whitespace-nowrap ${
+                          isSelected
+                            ? 'text-sky-800 font-bold border-l-4 border-l-sky-600'
+                            : 'text-slate-400'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          {isSelected && <Crosshair className="w-3 h-3 text-sky-600 shrink-0" />}
+                          {r.lineNumber}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-slate-700 max-w-[160px] truncate" title={r.fileName}>
+                        {r.fileName}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600 whitespace-nowrap">{r.timestampStr}</td>
+                      <td className={`py-2 px-2.5 whitespace-nowrap ${levelColor(r.level)}`}>
+                        {r.level}
+                      </td>
+                      <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">{r.module}</td>
+                      <td className="py-2 px-2.5 text-slate-800 font-semibold whitespace-nowrap">
+                        {r.cpState ?? '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap max-w-[140px] truncate">
+                        {r.v2gState ?? '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right text-sky-700 font-medium">
+                        {r.soc !== null ? r.soc.toFixed(1) : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right text-slate-800">
+                        {r.voltage !== null
+                          ? r.voltage.toFixed(1)
+                          : r.targetVoltage !== null
+                            ? `${r.targetVoltage.toFixed(1)}`
+                            : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                        {r.current !== null ? (
+                          <span className="text-emerald-700 font-medium">{r.current.toFixed(1)}</span>
+                        ) : r.targetCurrent !== null ? (
+                          <span className="text-rose-700" title="요청/제한 전류 (TargetCurrent)">
+                            {r.targetCurrent.toFixed(1)}
+                            <span className="text-[10px] text-rose-500 ml-0.5">T</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-right text-amber-700">
+                        {r.powerKw !== null ? r.powerKw.toFixed(2) : '-'}
+                      </td>
+                      <td className="py-2 px-2.5 text-right text-slate-700">
+                        {r.batteryTemp !== null ? r.batteryTemp.toFixed(1) : '-'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-500 max-w-[340px] truncate">
+                        {r.message}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -427,17 +605,17 @@ export const DataFrameExplorer: React.FC<DataFrameExplorerProps> = ({
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block">전압 / 전류 / 전력</span>
+              <span className="text-slate-400 block">전압 / 전류 (요청)</span>
               <span className="text-slate-900">
-                {inspectedRow.voltage ?? '-'}V / {inspectedRow.current ?? '-'}A /{' '}
-                {inspectedRow.powerKw ?? '-'}kW
+                {inspectedRow.voltage ?? inspectedRow.targetVoltage ?? '-'}V /{' '}
+                {inspectedRow.current ?? '-'}A
+                {inspectedRow.targetCurrent !== null ? ` (T:${inspectedRow.targetCurrent}A)` : ''}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block">셀 전압 / 온도</span>
+              <span className="text-slate-400 block">전력 / 온도</span>
               <span className="text-slate-900">
-                {inspectedRow.cellMinV ?? '-'}~{inspectedRow.cellMaxV ?? '-'}V /{' '}
-                {inspectedRow.batteryTemp ?? '-'}°C
+                {inspectedRow.powerKw ?? '-'}kW / {inspectedRow.batteryTemp ?? '-'}°C
               </span>
             </div>
           </div>

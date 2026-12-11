@@ -5,7 +5,16 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
-import { ActiveView, AnalysisDataset, FileSummaryReport, WorkerProgress } from './types/secc';
+import {
+  ActiveView,
+  AnalysisDataset,
+  FileSummaryReport,
+  ProfileFocusTarget,
+  SeccAnomaly,
+  SeccLogRow,
+  TelemetryPoint,
+  WorkerProgress,
+} from './types/secc';
 import { UploadStage, UploadedFileEntry } from './components/UploadStage';
 import { FileSidebar } from './components/FileSidebar';
 import { OverviewDashboard } from './components/OverviewDashboard';
@@ -21,9 +30,8 @@ import LogParserWorker from './workers/logParser.worker?worker';
 
 const NAV_ITEMS: Array<{ id: ActiveView; label: string }> = [
   { id: 'overview', label: '개요' },
-  { id: 'profile', label: '충전 프로필' },
+  { id: 'profile', label: '충전 프로필 · 로그' },
   { id: 'anomalies', label: '이상 진단' },
-  { id: 'dataframe', label: '데이터프레임' },
   { id: 'reports', label: '파일 리포트' },
 ];
 
@@ -31,6 +39,7 @@ export default function App() {
   const [dataset, setDataset] = useState<AnalysisDataset | null>(null);
   const [activeView, setActiveView] = useState<ActiveView>('overview');
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [profileFocus, setProfileFocus] = useState<ProfileFocusTarget | null>(null);
   const [progress, setProgress] = useState<WorkerProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -38,6 +47,7 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const headerFolderInputRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
+  const focusNonceRef = useRef(0);
 
   useEffect(() => {
     if (mainScrollRef.current) {
@@ -73,6 +83,7 @@ export default function App() {
         );
         setDataset(parsed);
         setSelectedFileId(null);
+        setProfileFocus(null);
         setActiveView('overview');
         setProgress(null);
       } catch (err) {
@@ -122,6 +133,7 @@ export default function App() {
           } else if (msg.type === 'COMPLETE') {
             setDataset(msg.dataset);
             setSelectedFileId(null);
+            setProfileFocus(null);
             setActiveView('overview');
             setProgress(null);
             terminateWorker();
@@ -177,10 +189,62 @@ export default function App() {
     setProgress(null);
   };
 
+  const handleSelectFile = useCallback((fileId: string | null) => {
+    setSelectedFileId(fileId);
+    setProfileFocus((prev) => (prev && fileId && prev.fileId !== fileId ? null : prev));
+  }, []);
+
   const handleNavigate = (view: ActiveView, fileId?: string) => {
-    if (fileId) setSelectedFileId(fileId);
+    if (fileId) {
+      setSelectedFileId(fileId);
+      setProfileFocus((prev) => (prev && prev.fileId !== fileId ? null : prev));
+    }
     setActiveView(view);
   };
+
+  const handleSelectChartPoint = useCallback((fileId: string, point: TelemetryPoint) => {
+    focusNonceRef.current += 1;
+    setProfileFocus({
+      fileId,
+      timestampMs: point.timestampMs,
+      pointIdx: point.pointIdx,
+      label: point.anomalyLabel ?? point.v2gState ?? undefined,
+      source: 'chart',
+      nonce: focusNonceRef.current,
+    });
+  }, []);
+
+  const handleSelectDataFrameRow = useCallback((row: SeccLogRow) => {
+    setSelectedFileId((prev) => (prev === row.fileId ? prev : row.fileId));
+    focusNonceRef.current += 1;
+    setProfileFocus({
+      fileId: row.fileId,
+      timestampMs: row.timestampMs,
+      lineNumber: row.lineNumber,
+      rowId: row.id,
+      label: row.v2gState ?? row.module,
+      source: 'dataframe',
+      nonce: focusNonceRef.current,
+    });
+  }, []);
+
+  const handleJumpToAnomalyProfile = useCallback((anomaly: SeccAnomaly) => {
+    setSelectedFileId(anomaly.fileId);
+    focusNonceRef.current += 1;
+    setProfileFocus({
+      fileId: anomaly.fileId,
+      timestampMs: anomaly.timestampMs,
+      lineNumber: anomaly.lineNumber,
+      label: `${anomaly.title} (${anomaly.code})`,
+      severity: anomaly.severity,
+      source: 'anomaly',
+      nonce: focusNonceRef.current,
+    });
+    setActiveView('profile');
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   const handleExportExcel = () => {
     if (!dataset) return;
@@ -296,12 +360,13 @@ export default function App() {
           <FileSidebar
             dataset={dataset}
             selectedFileId={selectedFileId}
-            onSelectFile={setSelectedFileId}
+            onSelectFile={handleSelectFile}
             onExportExcel={handleExportExcel}
             onExportPdf={() => handleExportPdf()}
             onResetWorkspace={() => {
               setDataset(null);
               setSelectedFileId(null);
+              setProfileFocus(null);
               setErrorMessage(null);
             }}
           />
@@ -315,36 +380,43 @@ export default function App() {
                 <OverviewDashboard
                   dataset={dataset}
                   selectedFileId={selectedFileId}
-                  onSelectFile={setSelectedFileId}
+                  onSelectFile={handleSelectFile}
                   onNavigate={handleNavigate}
+                  onJumpToAnomaly={handleJumpToAnomalyProfile}
                   onExportExcel={handleExportExcel}
                   onExportPdf={() => handleExportPdf()}
                 />
               )}
 
               {activeView === 'profile' && (
-                <ChargingProfileCharts
-                  files={dataset.files}
-                  selectedFileId={selectedFileId}
-                  onSelectFile={(id) => setSelectedFileId(id)}
-                  anomalies={dataset.anomalies}
-                />
+                <div className="space-y-6">
+                  <ChargingProfileCharts
+                    files={dataset.files}
+                    selectedFileId={selectedFileId ?? dataset.files[0]?.fileId ?? null}
+                    onSelectFile={(id) => handleSelectFile(id)}
+                    anomalies={dataset.anomalies}
+                    focusTarget={profileFocus}
+                    onSelectPoint={handleSelectChartPoint}
+                    onClearFocus={() => setProfileFocus(null)}
+                  />
+
+                  <DataFrameExplorer
+                    rows={dataset.rows}
+                    files={dataset.files}
+                    selectedFileId={selectedFileId ?? dataset.files[0]?.fileId ?? null}
+                    rowsTruncated={dataset.rowsTruncated}
+                    focusTarget={profileFocus}
+                    onSelectRow={handleSelectDataFrameRow}
+                    onSelectFile={(id) => handleSelectFile(id)}
+                  />
+                </div>
               )}
 
               {activeView === 'anomalies' && (
                 <AnomalyPanel
                   anomalies={dataset.anomalies}
                   selectedFileId={selectedFileId}
-                  onJumpToProfile={(fileId) => handleNavigate('profile', fileId)}
-                />
-              )}
-
-              {activeView === 'dataframe' && (
-                <DataFrameExplorer
-                  rows={dataset.rows}
-                  files={dataset.files}
-                  selectedFileId={selectedFileId}
-                  rowsTruncated={dataset.rowsTruncated}
+                  onJumpToProfile={handleJumpToAnomalyProfile}
                 />
               )}
 

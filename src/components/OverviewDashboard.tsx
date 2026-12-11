@@ -11,14 +11,15 @@ import {
   Area,
 } from 'recharts';
 import { ArrowUpRight, FileSpreadsheet, FileText } from 'lucide-react';
-import { AnalysisDataset, FileSummaryReport } from '../types/secc';
+import { AnalysisDataset, FileSummaryReport, SeccAnomaly } from '../types/secc';
 import { formatDuration } from '../utils/seccParser';
 
 interface OverviewDashboardProps {
   dataset: AnalysisDataset;
   selectedFileId: string | null;
   onSelectFile: (fileId: string | null) => void;
-  onNavigate: (view: 'profile' | 'anomalies' | 'dataframe' | 'reports', fileId?: string) => void;
+  onNavigate: (view: 'profile' | 'anomalies' | 'reports', fileId?: string) => void;
+  onJumpToAnomaly: (anomaly: SeccAnomaly) => void;
   onExportExcel: () => void;
   onExportPdf: () => void;
 }
@@ -28,6 +29,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   selectedFileId,
   onSelectFile,
   onNavigate,
+  onJumpToAnomaly,
   onExportExcel,
   onExportPdf,
 }) => {
@@ -628,7 +630,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => onNavigate('profile', a.fileId)}
+                        onClick={() => onJumpToAnomaly(a)}
                         className="text-sky-700 hover:underline font-medium cursor-pointer"
                       >
                         프로필

@@ -200,9 +200,16 @@ export interface WorkerProgress {
   elapsedMs: number;
 }
 
-export type ActiveView =
-  | 'overview'
-  | 'profile'
-  | 'anomalies'
-  | 'dataframe'
-  | 'reports';
+export interface ProfileFocusTarget {
+  fileId: string;
+  timestampMs: number;
+  pointIdx?: number;
+  lineNumber?: number;
+  rowId?: number;
+  label?: string;
+  severity?: AnomalySeverity;
+  source: 'chart' | 'dataframe' | 'anomaly';
+  nonce: number;
+}
+
+export type ActiveView = 'overview' | 'profile' | 'anomalies' | 'reports';

@@ -5,7 +5,7 @@ import { AnomalyCategory, AnomalySeverity, SeccAnomaly } from '../types/secc';
 interface AnomalyPanelProps {
   anomalies: SeccAnomaly[];
   selectedFileId: string | null;
-  onJumpToProfile: (fileId: string) => void;
+  onJumpToProfile: (anomaly: SeccAnomaly) => void;
 }
 
 const CATEGORY_LABELS: Record<AnomalyCategory | 'all', string> = {
@@ -216,7 +216,7 @@ export const AnomalyPanel: React.FC<AnomalyPanelProps> = ({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onJumpToProfile(item.fileId)}
+                      onClick={() => onJumpToProfile(item)}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       프로필 보기

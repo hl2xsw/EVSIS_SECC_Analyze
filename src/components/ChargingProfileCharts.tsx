@@ -11,17 +11,26 @@ import {
   Tooltip,
   ReferenceLine,
   ReferenceArea,
+  ReferenceDot,
   Brush,
 } from 'recharts';
-import { FileSummaryReport, SeccAnomaly, TelemetryPoint } from '../types/secc';
+import { Crosshair, X } from 'lucide-react';
+import {
+  FileSummaryReport,
+  ProfileFocusTarget,
+  SeccAnomaly,
+  TelemetryPoint,
+} from '../types/secc';
 import { formatDuration } from '../utils/seccParser';
-import { DetailedMetricInspector } from './DetailedMetricInspector';
 
 interface ChargingProfileChartsProps {
   files: FileSummaryReport[];
   selectedFileId: string | null;
   onSelectFile: (fileId: string) => void;
   anomalies: SeccAnomaly[];
+  focusTarget: ProfileFocusTarget | null;
+  onSelectPoint: (fileId: string, point: TelemetryPoint) => void;
+  onClearFocus: () => void;
 }
 
 interface ChannelState {
@@ -155,6 +164,10 @@ const CustomTooltip = ({
           ✖ 이상 이벤트: {pt.anomalyLabel}
         </div>
       )}
+
+      <div className="mt-2 pt-1.5 border-t border-slate-100 text-[11px] text-sky-700 font-sans">
+        클릭하여 하단 데이터프레임 위치로 이동
+      </div>
     </div>
   );
 };
@@ -180,11 +193,55 @@ function computePaddedDomain(
   return [Math.floor(min - pad), Math.ceil(max + pad)];
 }
 
+function findClosestTelemetryPoint(
+  series: TelemetryPoint[],
+  target: ProfileFocusTarget,
+): TelemetryPoint | null {
+  if (series.length === 0) return null;
+
+  if (
+    target.pointIdx !== undefined &&
+    target.pointIdx >= 0 &&
+    target.pointIdx < series.length &&
+    series[target.pointIdx].pointIdx === target.pointIdx
+  ) {
+    return series[target.pointIdx];
+  }
+
+  let bestPoint: TelemetryPoint | null = null;
+  let bestDiff = Infinity;
+
+  // Prefer anomaly-tagged points within 1.5s when jumping from anomaly diagnostics
+  let bestAnomalyPoint: TelemetryPoint | null = null;
+  let bestAnomalyDiff = Infinity;
+
+  for (let i = 0; i < series.length; i++) {
+    const p = series[i];
+    const diff = Math.abs(p.timestampMs - target.timestampMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestPoint = p;
+    }
+    if (target.source === 'anomaly' && p.hasAnomaly && diff < bestAnomalyDiff) {
+      bestAnomalyDiff = diff;
+      bestAnomalyPoint = p;
+    }
+  }
+
+  if (bestAnomalyPoint && bestAnomalyDiff <= 1500) {
+    return bestAnomalyPoint;
+  }
+  return bestPoint;
+}
+
 export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
   files,
   selectedFileId,
   onSelectFile,
   anomalies,
+  focusTarget,
+  onSelectPoint,
+  onClearFocus,
 }) => {
   const activeFile = useMemo(() => {
     if (selectedFileId) {
@@ -242,7 +299,21 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     v2gLatencyMs: false,
   });
 
-  // Auto-adapt active channel toggles when switching between metered VAS logs and EXI-only SECC logs
+  // Controlled brush range so external jumps (DataFrame click / Anomaly jump) keep the pinned point visible
+  const [brushRange, setBrushRange] = useState<{ startIndex: number; endIndex: number } | null>(
+    null,
+  );
+
+  // Reset brush when switching files
+  useEffect(() => {
+    if (series.length > 0) {
+      setBrushRange({ startIndex: 0, endIndex: series.length - 1 });
+    } else {
+      setBrushRange(null);
+    }
+  }, [activeFile?.fileId, series.length]);
+
+  // Auto-adapt active channel toggles when switching between metered VAS/DC logs and EXI-only SECC logs
   useEffect(() => {
     if (channelStats.isExiProtocolMode) {
       setChannels({
@@ -277,6 +348,36 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     channelStats.latency,
   ]);
 
+  const activeFocusTarget = useMemo(() => {
+    if (!focusTarget || !activeFile) return null;
+    if (focusTarget.fileId !== activeFile.fileId) return null;
+    return focusTarget;
+  }, [focusTarget, activeFile]);
+
+  const focusedPoint = useMemo(() => {
+    if (!activeFocusTarget) return null;
+    return findClosestTelemetryPoint(series, activeFocusTarget);
+  }, [series, activeFocusTarget]);
+
+  // Ensure focused point is inside current brush window when jumping from DataFrame or Anomaly panel
+  useEffect(() => {
+    if (!focusedPoint || !activeFocusTarget || series.length === 0) return;
+    if (activeFocusTarget.source === 'chart') return;
+
+    setBrushRange((prev) => {
+      if (!prev) return { startIndex: 0, endIndex: series.length - 1 };
+      if (focusedPoint.pointIdx >= prev.startIndex && focusedPoint.pointIdx <= prev.endIndex) {
+        return prev;
+      }
+      const span = Math.max(20, prev.endIndex - prev.startIndex);
+      const half = Math.floor(span / 2);
+      let startIndex = Math.max(0, focusedPoint.pointIdx - half);
+      let endIndex = Math.min(series.length - 1, startIndex + span);
+      startIndex = Math.max(0, endIndex - span);
+      return { startIndex, endIndex };
+    });
+  }, [activeFocusTarget?.nonce, focusedPoint, activeFocusTarget, series.length]);
+
   const toggleChannel = (key: keyof ChannelState) => {
     setChannels((prev) => ({ ...prev, [key]: !prev[key] }));
   };
@@ -289,7 +390,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
   const domains = useMemo(() => {
     const voltages = series.map((p) => p.voltage);
     const currents = series.map((p) => p.current ?? p.targetCurrent);
-    const powers = series.map((p) => p.powerKw);
+    const targetCurrents = series.map((p) => p.targetCurrent);
     const temps = series.map((p) => p.batteryTemp);
     const latencies = series.map((p) => p.v2gLatencyMs);
 
@@ -303,7 +404,12 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     const isDcHighPower = (activeFile?.powerPeakKw ?? 0) > 20;
     const leftCandidates: Array<number | null> = [];
     if (channels.soc) leftCandidates.push(...series.map((p) => p.soc));
-    if (channels.current) leftCandidates.push(...currents);
+    if (channels.current) {
+      leftCandidates.push(...currents);
+      if (channelStats.current > 0 && channelStats.targetCurrent > 0) {
+        leftCandidates.push(...targetCurrents);
+      }
+    }
     if (channels.powerKw) {
       leftCandidates.push(...series.map((p) => (isDcHighPower ? p.powerKw : p.powerScaled)));
     }
@@ -320,30 +426,55 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     const latDomain = computePaddedDomain(latencies, [0, 2200], 0.1, 200);
     const adjustedLatDomain: [number, number] = [0, Math.max(2200, latDomain[1])];
 
-    const currDomain = computePaddedDomain(currents, [0, 40], 0.15, 10);
-    const pwrDomain = computePaddedDomain(powers, [0, 9], 0.15, 2);
-    const tempDomain = computePaddedDomain(temps, [0, 60], 0.15, 15);
-
     return {
       leftDomain,
       rightIsLatency,
       rightDomain: rightIsLatency ? adjustedLatDomain : adjustedVoltDomain,
-      voltDomain: adjustedVoltDomain,
-      latDomain: adjustedLatDomain,
-      isSinglePhaseAc,
       isDcHighPower,
-      currDomain: [Math.min(0, currDomain[0]), Math.max(10, currDomain[1])] as [number, number],
-      pwrDomain: [0, Math.max(2, pwrDomain[1])] as [number, number],
-      tempDomain: [Math.min(0, tempDomain[0]), Math.max(50, tempDomain[1])] as [number, number],
     };
   }, [
     series,
     channels,
     channelStats.voltage,
+    channelStats.current,
+    channelStats.targetCurrent,
     channelStats.latency,
     channelStats.isExiProtocolMode,
     activeFile?.powerPeakKw,
   ]);
+
+  // Determine the best Y coordinate & axis for the highlighted ReferenceDot on the focused point
+  const focusDotCoord = useMemo(() => {
+    if (!focusedPoint) return null;
+    if (channels.current && focusedPoint.current !== null) {
+      return { yAxisId: 'left' as const, y: focusedPoint.current };
+    }
+    if (channels.current && focusedPoint.targetCurrent !== null) {
+      return { yAxisId: 'left' as const, y: focusedPoint.targetCurrent };
+    }
+    if (channels.soc && focusedPoint.soc !== null) {
+      return { yAxisId: 'left' as const, y: focusedPoint.soc };
+    }
+    if (channels.voltage && !domains.rightIsLatency && focusedPoint.voltage !== null) {
+      return { yAxisId: 'right' as const, y: focusedPoint.voltage };
+    }
+    if (channels.powerKw && focusedPoint.powerKw !== null) {
+      return {
+        yAxisId: 'left' as const,
+        y: domains.isDcHighPower ? focusedPoint.powerKw : (focusedPoint.powerScaled ?? focusedPoint.powerKw),
+      };
+    }
+    if (channels.cpVoltage && focusedPoint.cpVoltage !== null) {
+      return { yAxisId: 'left' as const, y: focusedPoint.cpVoltage };
+    }
+    if (channels.v2gLatencyMs && focusedPoint.v2gLatencyMs !== null) {
+      return { yAxisId: 'right' as const, y: focusedPoint.v2gLatencyMs };
+    }
+    if (channels.batteryTemp && focusedPoint.batteryTemp !== null) {
+      return { yAxisId: 'left' as const, y: focusedPoint.batteryTemp };
+    }
+    return null;
+  }, [focusedPoint, channels, domains.rightIsLatency, domains.isDcHighPower]);
 
   const chargeWindowRange = useMemo(() => {
     if (series.length === 0) return null;
@@ -370,6 +501,32 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     return series[idx]?.timeLabel ?? '';
   };
 
+  const handleChartClick = (state: {
+    activeLabel?: string | number;
+    activeTooltipIndex?: number | string | null;
+    isTooltipActive?: boolean;
+  }) => {
+    if (!activeFile || series.length === 0) return;
+    if (state.activeLabel === undefined && !state.isTooltipActive) return;
+
+    let idx =
+      state.activeLabel !== undefined && state.activeLabel !== null && state.activeLabel !== ''
+        ? Number(state.activeLabel)
+        : NaN;
+
+    if (!Number.isFinite(idx) && state.activeTooltipIndex !== undefined && state.activeTooltipIndex !== null) {
+      const localIdx = Number(state.activeTooltipIndex);
+      if (Number.isFinite(localIdx)) {
+        idx = (brushRange?.startIndex ?? 0) + localIdx;
+      }
+    }
+
+    if (!Number.isFinite(idx) || idx < 0 || idx >= series.length) return;
+    const pt = series[idx];
+    if (!pt) return;
+    onSelectPoint(activeFile.fileId, pt);
+  };
+
   if (!activeFile) {
     return (
       <div className="p-8 text-sm text-slate-500">
@@ -378,8 +535,17 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
     );
   }
 
+  const isAnomalyPin = activeFocusTarget?.source === 'anomaly';
+  const pinColor = isAnomalyPin ? '#E11D48' : '#2563EB';
+  const pinLabelText =
+    activeFocusTarget?.source === 'anomaly'
+      ? `이상 위치 (${focusedPoint?.timeLabel ?? ''})`
+      : activeFocusTarget?.source === 'dataframe'
+        ? `로그 #${activeFocusTarget.lineNumber ?? ''}`
+        : `선택 (${focusedPoint?.timeLabel ?? ''})`;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Control Toolbar */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -431,7 +597,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             </div>
           </div>
 
-          {/* Channel Toggle Segmented Controls */}
+          {/* Channel Toggle Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -473,7 +639,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
           </div>
         </div>
 
-        {/* ISO 15118-2 EXI Decoded Session Strip */}
+        {/* EXI Decoded Session Strip */}
         {(activeFile.exiDecodedCount ?? 0) > 0 && (
           <div className="pt-3 border-t border-slate-100 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
             <div>
@@ -517,7 +683,10 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             </div>
             <div>
               <div className="text-[11px] font-sans text-slate-400">EV 협상 / VAS 채널</div>
-              <div className="font-semibold text-slate-800 mt-0.5 truncate" title={activeFile.vasServiceInfo ?? activeFile.evParamsSummary ?? ''}>
+              <div
+                className="font-semibold text-slate-800 mt-0.5 truncate"
+                title={activeFile.vasServiceInfo ?? activeFile.evParamsSummary ?? ''}
+              >
                 {activeFile.evParamsSummary ?? activeFile.vasServiceInfo ?? '-'}
               </div>
             </div>
@@ -527,14 +696,14 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
 
       {/* Main Integrated Charging Profile Chart */}
       <div className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               통합 충전 프로필 시계열 ({activeFile.fileName})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-              음영 구간: 실제 전력 공급 구간 · 적색 점선: 감지된 이상 이벤트 ({fileAnomalies.length}건) ·
-              하단 브러시로 구간 확대 가능
+              차트 클릭 시 하단 데이터프레임 해당 행 자동 선택 · 음영 구간: 실제 충전 · 적색 점선:
+              감지된 이상 ({fileAnomalies.length}건)
             </p>
           </div>
           <div className="text-xs font-mono text-slate-500 tabular-nums">
@@ -543,6 +712,81 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             {channelStats.current + channelStats.targetCurrent}
           </div>
         </div>
+
+        {/* Active Pinned Point Status Bar */}
+        {focusedPoint && activeFocusTarget && (
+          <div
+            className={`mb-4 px-3.5 py-2.5 rounded-md border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              isAnomalyPin
+                ? 'bg-rose-50/80 border-rose-200 text-rose-950'
+                : 'bg-sky-50/80 border-sky-200 text-sky-950'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+              <span
+                className={`inline-flex items-center gap-1 font-sans font-semibold ${
+                  isAnomalyPin ? 'text-rose-700' : 'text-sky-700'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                {activeFocusTarget.source === 'anomaly'
+                  ? '이상 진단 위치'
+                  : activeFocusTarget.source === 'dataframe'
+                    ? '데이터프레임 선택 위치'
+                    : '차트 선택 위치'}
+              </span>
+              <span className="font-semibold">{focusedPoint.fullTimeStr}</span>
+              {activeFocusTarget.lineNumber !== undefined && (
+                <span className="text-slate-600">Line #{activeFocusTarget.lineNumber}</span>
+              )}
+              {activeFocusTarget.label && (
+                <span className="font-sans font-medium truncate max-w-[340px]">
+                  · {activeFocusTarget.label}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums text-slate-700">
+              {focusedPoint.soc !== null && (
+                <span>
+                  SOC <strong className="text-sky-700">{focusedPoint.soc.toFixed(1)}%</strong>
+                </span>
+              )}
+              {focusedPoint.voltage !== null && (
+                <span>
+                  전압 <strong className="text-violet-700">{focusedPoint.voltage.toFixed(1)}V</strong>
+                </span>
+              )}
+              {focusedPoint.current !== null && (
+                <span>
+                  전류 <strong className="text-emerald-700">{focusedPoint.current.toFixed(1)}A</strong>
+                </span>
+              )}
+              {focusedPoint.targetCurrent !== null && (
+                <span>
+                  요청 <strong className="text-rose-700">{focusedPoint.targetCurrent.toFixed(1)}A</strong>
+                </span>
+              )}
+              {focusedPoint.powerKw !== null && (
+                <span>
+                  전력 <strong className="text-amber-700">{focusedPoint.powerKw.toFixed(2)}kW</strong>
+                </span>
+              )}
+              {focusedPoint.v2gState && (
+                <span className="text-slate-500">{focusedPoint.v2gState}</span>
+              )}
+              <button
+                type="button"
+                onClick={onClearFocus}
+                className="ml-1 p-1 rounded hover:bg-white/70 text-slate-500 hover:text-slate-900 cursor-pointer"
+                aria-label="선택 위치 해제"
+                title="선택 위치 해제"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {series.length === 0 ? (
           <div className="h-72 flex items-center justify-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-md">
@@ -555,8 +799,8 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                 이 로그 파일에서 수치 계측값(SOC, 전압, 전류, CP 파일럿, V2G 지연)이 감지되지 않았습니다.
               </p>
               <p className="mt-1 text-amber-800">
-                아래 CP 제어 상태 타임라인 및 로그 샘플을 확인하거나, 상단 파일 선택기에서 충전
-                계측 데이터가 포함된 다른 로그 파일을 선택해 주세요.
+                아래 CP 제어 상태 타임라인 및 하단 데이터프레임을 확인하거나, 상단 파일 선택기에서
+                충전 계측 데이터가 포함된 다른 로그 파일을 선택해 주세요.
               </p>
               {activeFile.sampleLines.length > 0 && (
                 <div className="mt-3 p-3 bg-slate-900 text-slate-100 rounded font-mono text-[11px] overflow-x-auto space-y-1">
@@ -570,12 +814,13 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             </div>
 
             {channelStats.cp > 0 && (
-              <div className="w-full">
+              <div className="w-full cursor-crosshair">
                 <ResponsiveContainer width="100%" height={280} minWidth={0}>
                   <LineChart
                     key={`cp-${activeFile.fileId}`}
                     data={series}
-                    margin={{ top: 12, right: 20, left: 16, bottom: 8 }}
+                    margin={{ top: 18, right: 20, left: 16, bottom: 8 }}
+                    onClick={handleChartClick}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                     <XAxis
@@ -592,6 +837,20 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                       width={92}
                     />
                     <Tooltip content={<CustomTooltip />} />
+                    {focusedPoint && (
+                      <ReferenceLine
+                        x={focusedPoint.pointIdx}
+                        stroke={pinColor}
+                        strokeWidth={2.2}
+                        label={{
+                          value: pinLabelText,
+                          position: 'top',
+                          fill: pinColor,
+                          fontSize: 11,
+                          fontWeight: 700,
+                        }}
+                      />
+                    )}
                     <Line
                       type="stepAfter"
                       dataKey="cpStateLevel"
@@ -608,12 +867,13 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
             )}
           </div>
         ) : (
-          <div className="w-full">
+          <div className="w-full cursor-crosshair">
             <ResponsiveContainer width="100%" height={400} minWidth={0}>
               <ComposedChart
                 key={`main-${activeFile.fileId}`}
                 data={series}
-                margin={{ top: 12, right: 24, left: 4, bottom: 8 }}
+                margin={{ top: 20, right: 24, left: 4, bottom: 8 }}
+                onClick={handleChartClick}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis
@@ -670,7 +930,7 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     x={m.pointIdx}
                     stroke="#DC2626"
                     strokeDasharray="4 4"
-                    strokeWidth={1.3}
+                    strokeWidth={1.2}
                   />
                 ))}
 
@@ -694,10 +954,24 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     yAxisId="left"
                     type="monotone"
                     dataKey="current"
-                    name="전류 (A)"
+                    name="실측 전류 (A)"
                     stroke="#059669"
                     strokeWidth={2}
                     dot={showDots ? { r: 2.5 } : false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {channels.current && channelStats.current > 0 && channelStats.targetCurrent > 0 && (
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="targetCurrent"
+                    name="요청 전류 (Target A)"
+                    stroke="#E11D48"
+                    strokeWidth={1.6}
+                    strokeDasharray="4 3"
+                    dot={false}
                     connectNulls
                     isAnimationActive={false}
                   />
@@ -785,6 +1059,34 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                   />
                 )}
 
+                {/* Highlighted Focus Pin (from Chart Click, DataFrame Row, or Anomaly Jump) */}
+                {focusedPoint && (
+                  <ReferenceLine
+                    yAxisId="left"
+                    x={focusedPoint.pointIdx}
+                    stroke={pinColor}
+                    strokeWidth={2.4}
+                    label={{
+                      value: pinLabelText,
+                      position: 'top',
+                      fill: pinColor,
+                      fontSize: 11,
+                      fontWeight: 700,
+                    }}
+                  />
+                )}
+                {focusedPoint && focusDotCoord && (
+                  <ReferenceDot
+                    yAxisId={focusDotCoord.yAxisId}
+                    x={focusedPoint.pointIdx}
+                    y={focusDotCoord.y}
+                    r={6}
+                    fill={pinColor}
+                    stroke="#FFFFFF"
+                    strokeWidth={2}
+                  />
+                )}
+
                 {series.length > 4 && (
                   <Brush
                     dataKey="timeLabel"
@@ -792,6 +1094,20 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
                     stroke="#94A3B8"
                     fill="#F8FAFC"
                     travellerWidth={8}
+                    startIndex={brushRange?.startIndex}
+                    endIndex={brushRange?.endIndex}
+                    onChange={(range) => {
+                      if (
+                        range &&
+                        typeof range.startIndex === 'number' &&
+                        typeof range.endIndex === 'number'
+                      ) {
+                        setBrushRange({
+                          startIndex: range.startIndex,
+                          endIndex: range.endIndex,
+                        });
+                      }
+                    }}
                   />
                 )}
               </ComposedChart>
@@ -799,270 +1115,6 @@ export const ChargingProfileCharts: React.FC<ChargingProfileChartsProps> = ({
           </div>
         )}
       </div>
-
-      {/* Dedicated Tabbed Single-Channel Detailed Waveform Inspector */}
-      {channelStats.hasNumeric && <DetailedMetricInspector file={activeFile} />}
-
-      {/* Secondary Split Telemetry Panels */}
-      {channelStats.hasNumeric && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Electrical AC Voltage & Current Quality Chart */}
-          <div className="bg-white border border-slate-200 rounded-lg p-6">
-            <div className="mb-4">
-              <h3 className="text-sm font-semibold text-slate-900">
-                전압·전류 품질 분석{domains.isSinglePhaseAc ? ' (AC 220V ±10% 허용 밴드)' : ''}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                전압 범위: {activeFile.voltageMin ?? '-'}V ~ {activeFile.voltageMax ?? '-'}V (평균{' '}
-                {activeFile.voltageAvg ?? '-'}V) ·{' '}
-                {channelStats.current > 0
-                  ? `최대 실측전류 ${activeFile.currentMax ?? '-'}A`
-                  : `EVSE 협상 제한전류 (TargetCurrent)`}
-              </p>
-            </div>
-
-            <div className="w-full">
-              <ResponsiveContainer width="100%" height={260} minWidth={0}>
-                <LineChart
-                  key={`elec-${activeFile.fileId}`}
-                  data={series}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis
-                    dataKey="pointIdx"
-                    tickFormatter={formatXTick}
-                    tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                    minTickGap={40}
-                  />
-                  <YAxis
-                    yAxisId="volt"
-                    domain={domains.voltDomain}
-                    tick={{ fontSize: 10, fill: '#7C3AED', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <YAxis
-                    yAxisId="curr"
-                    orientation="right"
-                    domain={domains.currDomain}
-                    tick={{ fontSize: 10, fill: '#059669', fontFamily: 'JetBrains Mono' }}
-                  />
-                  <Tooltip content={<CustomTooltip />} />
-                  {domains.isSinglePhaseAc && (
-                    <>
-                      <ReferenceLine
-                        yAxisId="volt"
-                        y={242}
-                        stroke="#DC2626"
-                        strokeDasharray="3 3"
-                        label={{
-                          value: 'OVP 242V',
-                          position: 'insideTopRight',
-                          fontSize: 10,
-                          fill: '#DC2626',
-                        }}
-                      />
-                      <ReferenceLine
-                        yAxisId="volt"
-                        y={198}
-                        stroke="#D97706"
-                        strokeDasharray="3 3"
-                        label={{
-                          value: 'UVP 198V',
-                          position: 'insideBottomRight',
-                          fontSize: 10,
-                          fill: '#D97706',
-                        }}
-                      />
-                    </>
-                  )}
-                  <Line
-                    yAxisId="volt"
-                    type="monotone"
-                    dataKey="voltage"
-                    name="전압 (V)"
-                    stroke="#7C3AED"
-                    strokeWidth={2}
-                    dot={showDots ? { r: 2.5 } : false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="curr"
-                    type={channelStats.current > 0 ? 'monotone' : 'stepAfter'}
-                    dataKey={channelStats.current > 0 ? 'current' : 'targetCurrent'}
-                    name={channelStats.current > 0 ? '전류 (A)' : 'EVSE 제한전류 (A)'}
-                    stroke="#059669"
-                    strokeWidth={2}
-                    dot={showDots ? { r: 2.5 } : false}
-                    connectNulls
-                    isAnimationActive={false}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* Right Split Panel: ISO 15118-21 V2G Latency & CP Pilot (when EXI-only) OR VAS Thermal & Power */}
-          {channelStats.temp === 0 && channelStats.latency > 0 ? (
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <div className="mb-4">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  ISO 15118-2/21 V2G 응답지연(ms) 및 CP 파일럿(V) 추이
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                  최대 {activeFile.v2gMaxLatencyMs?.toLocaleString() ?? '-'} ms · 평균{' '}
-                  {activeFile.v2gAvgLatencyMs ?? '-'} ms · 2s 초과{' '}
-                  {activeFile.v2gPerfViolationCount ?? 0}건 · &gt;50ms 지연{' '}
-                  {activeFile.v2gSlowRespCount ?? 0}건
-                </p>
-              </div>
-
-              <div className="w-full">
-                <ResponsiveContainer width="100%" height={260} minWidth={0}>
-                  <ComposedChart
-                    key={`lat-${activeFile.fileId}`}
-                    data={series}
-                    margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis
-                      dataKey="pointIdx"
-                      tickFormatter={formatXTick}
-                      tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                      minTickGap={40}
-                    />
-                    <YAxis
-                      yAxisId="lat"
-                      domain={domains.latDomain}
-                      tick={{ fontSize: 10, fill: '#DC2626', fontFamily: 'JetBrains Mono' }}
-                    />
-                    <YAxis
-                      yAxisId="cpv"
-                      orientation="right"
-                      domain={[0, 14]}
-                      tick={{ fontSize: 10, fill: '#0891B2', fontFamily: 'JetBrains Mono' }}
-                    />
-                    <Tooltip content={<CustomTooltip />} />
-                    <ReferenceLine
-                      yAxisId="lat"
-                      y={2000}
-                      stroke="#DC2626"
-                      strokeDasharray="4 4"
-                      label={{
-                        value: 'ISO 성능한계 2,000ms',
-                        position: 'insideTopRight',
-                        fontSize: 10,
-                        fill: '#DC2626',
-                      }}
-                    />
-                    <Area
-                      yAxisId="cpv"
-                      type="stepAfter"
-                      dataKey="cpVoltage"
-                      name="CP 파일럿 (V)"
-                      stroke="#0891B2"
-                      fill="#0891B2"
-                      fillOpacity={0.08}
-                      strokeWidth={1.8}
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                    <Line
-                      yAxisId="lat"
-                      type="monotone"
-                      dataKey="v2gLatencyMs"
-                      name="V2G 응답지연 (ms)"
-                      stroke="#DC2626"
-                      strokeWidth={1.8}
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          ) : (
-            <div className="bg-white border border-slate-200 rounded-lg p-6">
-              <div className="mb-4">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  VAS BatteryData 열 특성 및 충전 전력 추이
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                  배터리 온도: {activeFile.battTempMin ?? '-'}°C ~ {activeFile.battTempMax ?? '-'}°C ·
-                  평균 SOH: {activeFile.sohAvg !== null ? `${activeFile.sohAvg}%` : '-'} · VAS 수신:{' '}
-                  {activeFile.vasPacketCount.toLocaleString()}건
-                </p>
-              </div>
-
-              <div className="w-full">
-                <ResponsiveContainer width="100%" height={260} minWidth={0}>
-                  <ComposedChart
-                    key={`vas-${activeFile.fileId}`}
-                    data={series}
-                    margin={{ top: 8, right: 12, left: 0, bottom: 4 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis
-                      dataKey="pointIdx"
-                      tickFormatter={formatXTick}
-                      tick={{ fontSize: 10, fill: '#64748B', fontFamily: 'JetBrains Mono' }}
-                      minTickGap={40}
-                    />
-                    <YAxis
-                      yAxisId="temp"
-                      domain={domains.tempDomain}
-                      tick={{ fontSize: 10, fill: '#E11D48', fontFamily: 'JetBrains Mono' }}
-                    />
-                    <YAxis
-                      yAxisId="pwr"
-                      orientation="right"
-                      domain={domains.pwrDomain}
-                      tick={{ fontSize: 10, fill: '#D97706', fontFamily: 'JetBrains Mono' }}
-                    />
-                    <Tooltip content={<CustomTooltip />} />
-                    <ReferenceLine
-                      yAxisId="temp"
-                      y={45}
-                      stroke="#D97706"
-                      strokeDasharray="3 3"
-                      label={{
-                        value: '주의 45°C',
-                        position: 'insideTopRight',
-                        fontSize: 10,
-                        fill: '#D97706',
-                      }}
-                    />
-                    <Area
-                      yAxisId="pwr"
-                      type="monotone"
-                      dataKey="powerKw"
-                      stroke="#D97706"
-                      fill="#D97706"
-                      fillOpacity={0.1}
-                      strokeWidth={1.8}
-                      dot={false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                    <Line
-                      yAxisId="temp"
-                      type="monotone"
-                      dataKey="batteryTemp"
-                      stroke="#E11D48"
-                      strokeWidth={2.2}
-                      dot={showDots ? { r: 2.5 } : false}
-                      connectNulls
-                      isAnimationActive={false}
-                    />
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 };
